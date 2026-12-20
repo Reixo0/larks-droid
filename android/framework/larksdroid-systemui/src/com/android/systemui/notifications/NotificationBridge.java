@@ -9,6 +9,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.RemoteInput;
 import android.app.UriGrantsManager;
 import android.content.ComponentName;
 import android.content.ContentProvider;
@@ -148,7 +149,7 @@ public final class NotificationBridge extends NotificationListenerService implem
             context.registerReceiverAsUser(new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent intent) { synchronized(lock) { appsDirty=true; lock.notifyAll(); } }
             }, UserHandle.ALL, new IntentFilter(android.nfc.NfcAdapter.ACTION_ADAPTER_STATE_CHANGED), null, main);
-            Log.i(TAG, "LARKSDROID_NOTIFICATIONS_ABI=5;");
+            Log.i(TAG, "LARKSDROID_NOTIFICATIONS_ABI=6;");
             Thread worker = new Thread(this::connect, "larksdroid-notifications");
             worker.setDaemon(true); worker.start();
         } catch (Exception e) { Log.e(TAG, "Notification listener registration failed: " + e.getClass().getSimpleName()); }
@@ -226,14 +227,14 @@ public final class NotificationBridge extends NotificationListenerService implem
             try (HostChannel current = HostChannel.open(HostChannel.NOTIFICATIONS)) {
                 socket=current;
                 DataOutputStream out=new DataOutputStream(current.getOutputStream());
-                send(out,new JSONObject().put("type","hello").put("abi",5));
+                send(out,new JSONObject().put("type","hello").put("abi",6));
                 current.setSoTimeout(5000);
                 DataInputStream input=new DataInputStream(current.getInputStream());
                 int helloLength=input.readInt();
                 if(helloLength<=0 || helloLength>4096) throw new IllegalArgumentException();
                 byte[] helloBytes=new byte[helloLength]; input.readFully(helloBytes);
                 JSONObject hello=new JSONObject(new String(helloBytes,StandardCharsets.UTF_8));
-                if(!"hello".equals(hello.optString("type")) || hello.optInt("abi")!=5) throw new IllegalArgumentException();
+                if(!"hello".equals(hello.optString("type")) || hello.optInt("abi")!=6) throw new IllegalArgumentException();
                 current.setSoTimeout(0);
                 connected=true;
                 Thread writer=new Thread(() -> writeSnapshots(current,out),"larksdroid-notifications-out");
@@ -318,24 +319,76 @@ public final class NotificationBridge extends NotificationListenerService implem
         String title=text(hasMessages && convTitle!=null && convTitle.length()>0
                 ? convTitle : extras.getCharSequence(Notification.EXTRA_TITLE),2048);
         CharSequence big=extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-        String body=text(big!=null?big:extras.getCharSequence(Notification.EXTRA_TEXT),8192);
-        if(body.isEmpty()) {
-            CharSequence[] lines=extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
-            if(lines!=null) body=text(android.text.TextUtils.join("\n",lines),8192);
-        }
+        CharSequence plainCs=extras.getCharSequence(Notification.EXTRA_TEXT);
+        String plainText=text(plainCs,8192);
+        String bigText=text(big,8192);
+        String titleBig=text(extras.getCharSequence(Notification.EXTRA_TITLE_BIG),2048);
+        String summaryText=text(extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT),256);
+        CharSequence[] rawLines=extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+        JSONArray lines=new JSONArray();
+        if(rawLines!=null) for(int i=0;i<Math.min(rawLines.length,7);i++) lines.put(text(rawLines[i],1024));
+        String body=text(big!=null?big:plainCs,8192);
+        if(body.isEmpty() && rawLines!=null) body=text(android.text.TextUtils.join("\n",rawLines),8192);
         String component=component(sbn);
         JSONArray actions=new JSONArray();
+        JSONArray remoteInputs=new JSONArray();
         // Without a content intent, a tap still opens the app at its launcher activity.
         if(n.contentIntent!=null || !component.isEmpty()) actions.put(new JSONObject().put("key","default").put("label","Open"));
+        boolean hasAnswer=false, hasDecline=false, hasHangUp=false;
         if(n.actions!=null) for(int i=0;i<Math.min(n.actions.length,16);i++) {
             Notification.Action action=n.actions[i];
-            // The standard D-Bus interface has no portable inline-reply field.
-            if(action.actionIntent!=null && action.getRemoteInputs()==null)
-                actions.put(new JSONObject().put("key","action-"+i).put("label",text(action.title,256))
-                        .put("intent",intentName(action.actionIntent)));
+            if(action.actionIntent==null) continue;
+            RemoteInput[] ris=action.getRemoteInputs();
+            if(ris!=null && ris.length>0) {
+                RemoteInput ri=ris[0];
+                JSONArray choices=new JSONArray();
+                CharSequence[] rawChoices=ri.getChoices();
+                if(rawChoices!=null) for(int c=0;c<Math.min(rawChoices.length,6);c++) {
+                    String ch=text(rawChoices[c],128);
+                    if(!ch.isEmpty()) choices.put(ch);
+                }
+                remoteInputs.put(new JSONObject()
+                        .put("action","action-"+i)
+                        .put("label",text(action.title,256))
+                        .put("placeholder",text(ri.getLabel(),256))
+                        .put("choices",choices)
+                        .put("allow_free_form",ri.getAllowFreeFormInput()));
+            } else {
+                String role=callActionRole(n,extras,action.actionIntent);
+                if("answer".equals(role)) hasAnswer=true;
+                else if("decline".equals(role)) hasDecline=true;
+                else if("hang_up".equals(role)) hasHangUp=true;
+                JSONObject obj=new JSONObject().put("key","action-"+i).put("label",text(action.title,256))
+                        .put("intent",intentName(action.actionIntent));
+                if(!role.isEmpty()) obj.put("role",role);
+                actions.put(obj);
+            }
         }
+        // Notification.CallStyle stores its answer/decline/hang-up PendingIntents
+        // in extras rather than n.actions; synthesize any that are not already listed.
+        if(Notification.CATEGORY_CALL.equals(n.category)) {
+            PendingIntent decline=extras.getParcelable(Notification.EXTRA_DECLINE_INTENT,PendingIntent.class);
+            if(!hasDecline && decline!=null) actions.put(new JSONObject().put("key","call-decline")
+                    .put("label",text(context.getString(com.android.internal.R.string.call_notification_decline_action),256))
+                    .put("intent",intentName(decline)).put("role","decline"));
+            PendingIntent hangUp=extras.getParcelable(Notification.EXTRA_HANG_UP_INTENT,PendingIntent.class);
+            if(!hasHangUp && hangUp!=null) actions.put(new JSONObject().put("key","call-hang-up")
+                    .put("label",text(context.getString(com.android.internal.R.string.call_notification_hang_up_action),256))
+                    .put("intent",intentName(hangUp)).put("role","hang_up"));
+            PendingIntent answer=extras.getParcelable(Notification.EXTRA_ANSWER_INTENT,PendingIntent.class);
+            if(!hasAnswer && answer!=null) actions.put(new JSONObject().put("key","call-answer")
+                    .put("label",text(context.getString(com.android.internal.R.string.call_notification_answer_action),256))
+                    .put("intent",intentName(answer)).put("role","answer"));
+        }
+        JSONArray replyHistory=new JSONArray();
+        CharSequence[] rawHistory=extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY);
+        if(rawHistory!=null) for(int i=0;i<Math.min(rawHistory.length,3);i++) {
+            String h=text(rawHistory[i],1024);
+            if(!h.isEmpty()) replyHistory.put(h);
+        }
+        boolean progressIndeterminate=extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE);
         int max=extras.getInt(Notification.EXTRA_PROGRESS_MAX,0), value=extras.getInt(Notification.EXTRA_PROGRESS,0);
-        int progress=max>0 && !extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+        int progress=max>0 && !progressIndeterminate
                 ? (int)Math.max(0,Math.min(100,(long)value*100/max)) : -1;
         android.content.pm.ApplicationInfo info=context.getPackageManager().getApplicationInfo(sbn.getPackageName(),0);
         String label=context.getPackageManager().getApplicationLabel(info).toString();
@@ -344,7 +397,12 @@ public final class NotificationBridge extends NotificationListenerService implem
         JSONObject player=session==null?null:player(session,sbn,n,extras);
         long[] chrono=chronometer(sbn,n,extras);
         return new JSONObject().put("key",sbn.getKey()).put("version",entry.version).put("package",sbn.getPackageName())
-                .put("app",text(label,256)).put("title",title).put("body",body).put("actions",actions)
+                .put("app",text(label,256)).put("title",title).put("body",body)
+                .put("text",plainText).put("big_text",bigText)
+                .put("title_big",titleBig).put("summary_text",summaryText)
+                .put("lines",lines)
+                .put("actions",actions)
+                .put("remote_inputs",remoteInputs).put("reply_history",replyHistory)
                 // Android HIGH requests a heads-up alert; it does not mean a critical
                 // desktop event that must remain visible until explicitly dismissed.
                 .put("urgency",entry.importance<=NotificationManager.IMPORTANCE_LOW?0:1)
@@ -354,14 +412,18 @@ public final class NotificationBridge extends NotificationListenerService implem
                 .put("group",sbn.isGroup()?text(sbn.getGroupKey(),512):"")
                 .put("summary",n.isGroupSummary())
                 .put("when",n.when!=0?n.when:sbn.getPostTime())
-                .put("progress",progress)
+                .put("show_when",n.showsTime())
+                .put("progress",progress).put("progress_indeterminate",progressIndeterminate)
+                .put("color",n.color).put("colorized",n.isColorized())
                 .put("category",n.category==null?"":text(n.category,64))
                 // A notification for every user (-1) shows as the current one's.
                 .put("user",sbn.getNormalizedUserId()).put("component",component)
-                // The host names the app icon through its desktop entry when it has one.
-                .put("icon",component.isEmpty()?icon(sbn.getPackageName()):"")
-                // A player's artwork travels with the player.
-                .put("large_icon",player!=null?"":largeIcon(n))
+                // App icon always sent (48 px); large icon always separate (144 px).
+                .put("icon",icon(sbn.getPackageName()))
+                .put("large_icon",largeIcon(n))
+                // BigPictureStyle or MessagingStyle image as JPEG hex, <= 640 px, <= 150 KB.
+                .put("picture",bigPicture(sbn,extras))
+                .put("picture_collapsed",extras.getBoolean(Notification.EXTRA_SHOW_BIG_PICTURE_WHEN_COLLAPSED))
                 // The status bar icon, white on clear; the host tints it.
                 .put("small_icon",smallIcon(n))
                 // The app's count (EvolutionX's statusbar_notif_count badge).
@@ -727,6 +789,102 @@ public final class NotificationBridge extends NotificationListenerService implem
             default: return "";
         }
     }
+    /** CallStyle action role: answer, decline, hang_up, or empty. */
+    private static String callActionRole(Notification n, Bundle extras, PendingIntent intent) {
+        if(!Notification.CATEGORY_CALL.equals(n.category) || intent==null) return "";
+        PendingIntent answer=extras.getParcelable(Notification.EXTRA_ANSWER_INTENT,PendingIntent.class);
+        if(intent.equals(answer)) return "answer";
+        PendingIntent decline=extras.getParcelable(Notification.EXTRA_DECLINE_INTENT,PendingIntent.class);
+        if(intent.equals(decline)) return "decline";
+        PendingIntent hangUp=extras.getParcelable(Notification.EXTRA_HANG_UP_INTENT,PendingIntent.class);
+        if(intent.equals(hangUp)) return "hang_up";
+        return "";
+    }
+    /** BigPictureStyle or MessagingStyle image attachment as JPEG hex, scaled to ART_SIZE and <= ART_BYTES. */
+    private String bigPicture(StatusBarNotification sbn, Bundle extras) {
+        try {
+            Bitmap bitmap=null;
+            android.graphics.drawable.Icon picIcon=extras.getParcelable(Notification.EXTRA_PICTURE_ICON,android.graphics.drawable.Icon.class);
+            if(picIcon!=null) {
+                Drawable d=picIcon.loadDrawable(context);
+                if(d instanceof android.graphics.drawable.BitmapDrawable b) bitmap=b.getBitmap();
+                else if(d!=null) {
+                    int w=Math.max(1,d.getIntrinsicWidth()), h=Math.max(1,d.getIntrinsicHeight());
+                    float s=Math.min(1f,(float)ART_SIZE/Math.max(w,h));
+                    int sw=Math.max(1,Math.round(w*s)), sh=Math.max(1,Math.round(h*s));
+                    Bitmap rendered=Bitmap.createBitmap(sw,sh,Bitmap.Config.ARGB_8888);
+                    d.setBounds(0,0,sw,sh); d.draw(new Canvas(rendered));
+                    String hex=jpegHex(rendered); rendered.recycle(); return hex;
+                }
+            }
+            if(bitmap==null) bitmap=extras.getParcelable(Notification.EXTRA_PICTURE,Bitmap.class);
+            if(bitmap!=null) return jpegHex(bitmap);
+            // MessagingStyle image attachment (Discord, WhatsApp, Telegram, Messages):
+            // only surface an image from the latest message (or its same-timestamp
+            // companion message, e.g. Discord's "sent an image" pair) so newer text
+            // messages naturally push the image out.
+            android.os.Parcelable[] rawMessages=extras.getParcelableArray(Notification.EXTRA_MESSAGES);
+            if(rawMessages!=null && rawMessages.length>0) {
+                long latestTime=rawMessages[rawMessages.length-1] instanceof Bundle last ? last.getLong("time",0L) : 0L;
+                int floor=Math.max(0,rawMessages.length-2);
+                for(int i=rawMessages.length-1;i>=floor;i--) {
+                    if(!(rawMessages[i] instanceof Bundle m)) continue;
+                    if(i<rawMessages.length-1 && Math.abs(m.getLong("time",0L)-latestTime)>1000L) break;
+                    String mime=m.getString("type");
+                    if(mime==null || !mime.startsWith("image/")) continue;
+                    Uri link=m.getParcelable("uri",Uri.class);
+                    if(link==null) {
+                        String rawUri=m.getString("uri");
+                        if(rawUri!=null && !rawUri.isEmpty()) link=Uri.parse(rawUri);
+                    }
+                    if(link==null || !ContentResolver.SCHEME_CONTENT.equals(link.getScheme())) continue;
+                    final Uri target=link;
+                    java.util.concurrent.Future<Bitmap> load=artLoader.submit(() -> {
+                        try {
+                            UriGrantsManager.getService().checkGrantUriPermission_ignoreNonSystem(sbn.getUid(),
+                                    sbn.getPackageName(),ContentProvider.getUriWithoutUserId(target),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                    ContentProvider.getUserIdFromUri(target,sbn.getNormalizedUserId()));
+                            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.getContentResolver(),target),
+                                    (decoder,info,source) -> {
+                                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                                int width=info.getSize().getWidth(), height=info.getSize().getHeight();
+                                float scale=Math.min(1f,(float)ART_SIZE/Math.max(width,height));
+                                decoder.setTargetSize(Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale)));
+                            });
+                        } catch(Exception e) {
+                            Log.w(TAG,"Message image unavailable: "+e.getClass().getSimpleName());
+                            return null;
+                        }
+                    });
+                    try {
+                        Bitmap loaded=load.get(ART_TIMEOUT_MS,java.util.concurrent.TimeUnit.MILLISECONDS);
+                        if(loaded!=null) {
+                            String hex=jpegHex(loaded);
+                            loaded.recycle();
+                            if(!hex.isEmpty()) return hex;
+                        }
+                    } catch(java.util.concurrent.TimeoutException e) {
+                        load.cancel(true);
+                    }
+                }
+            }
+            return "";
+        } catch(Exception e) { return ""; }
+    }
+    private static String jpegHex(Bitmap bitmap) {
+        float scale=Math.min(1f,(float)ART_SIZE/Math.max(bitmap.getWidth(),bitmap.getHeight()));
+        Bitmap small=Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(bitmap.getWidth()*scale)),
+                Math.max(1,Math.round(bitmap.getHeight()*scale)),true);
+        String hex="";
+        for(int quality:new int[]{90,80,60,40}) {
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            small.compress(Bitmap.CompressFormat.JPEG,quality,out);
+            if(out.size()<=ART_BYTES) { hex=hexBytes(out.toByteArray()); break; }
+        }
+        if(small!=bitmap) small.recycle();
+        return hex;
+    }
     /** RGBA8888 as hex: half the size of a JSON number array. */
     private static String pixels(Drawable drawable,int size) {
         Bitmap bitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
@@ -744,6 +902,21 @@ public final class NotificationBridge extends NotificationListenerService implem
         int end=max; if(Character.isHighSurrogate(value.charAt(end-1))) end--;
         return value.substring(0,end);
     }
+    /** PendingIntent options: grant temporary background-service allowlist for broadcasts/services (as SystemUI does). */
+    private static Bundle sendOptions(PendingIntent intent) {
+        if(intent!=null && (intent.isBroadcast() || intent.isService() || intent.isForegroundService())) {
+            android.app.BroadcastOptions bo=android.app.BroadcastOptions.makeBasic();
+            bo.setTemporaryAppAllowlist(30_000L,
+                    android.os.PowerExemptionManager.TEMPORARY_ALLOW_LIST_TYPE_FOREGROUND_SERVICE_ALLOWED,
+                    android.os.PowerExemptionManager.REASON_NOTIFICATION_SERVICE,
+                    "notification");
+            bo.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+            return bo.toBundle();
+        }
+        return ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle();
+    }
     private void command(JSONObject message) {
         try {
             if("media".equals(message.optString("type"))) { mediaCommand(message); return; }
@@ -760,23 +933,42 @@ public final class NotificationBridge extends NotificationListenerService implem
             // the app has updated the notification since (the host may not have the
             // newest version yet). Dropping the swipe made it come back on that update.
             if(type.equals("dismiss")) { if(entry.sbn.isClearable()) cancelNotification(entry.sbn.getKey()); return; }
-            if(!entry.version.equals(message.getString("version"))) return;
             Notification n=entry.sbn.getNotification();
+            if(type.equals("reply")) {
+                String action=message.getString("action");
+                String replyText=message.optString("text","");
+                if(replyText.isEmpty() || !action.startsWith("action-") || n.actions==null) return;
+                int index=Integer.parseInt(action.substring(7));
+                if(index<0 || index>=n.actions.length) return;
+                Notification.Action act=n.actions[index];
+                RemoteInput[] ris=act.getRemoteInputs();
+                if(act.actionIntent==null || ris==null || ris.length==0) return;
+                Intent fillIn=new Intent();
+                Bundle results=new Bundle();
+                results.putCharSequence(ris[0].getResultKey(),replyText);
+                RemoteInput.addResultsToIntent(ris,fillIn,results);
+                RemoteInput.setResultsSource(fillIn,message.optBoolean("choice",false)
+                        ? RemoteInput.SOURCE_CHOICE : RemoteInput.SOURCE_FREE_FORM_INPUT);
+                act.actionIntent.send(context,0,fillIn,null,null,null,sendOptions(act.actionIntent));
+                return;
+            }
             if(!type.equals("action")) return;
             String action=message.getString("action"); PendingIntent intent=null;
             if(action.startsWith("x-larks-")) { control(entry,action); return; }
             if(action.equals("default")) intent=n.contentIntent;
+            else if(action.equals("call-answer")) intent=n.extras.getParcelable(Notification.EXTRA_ANSWER_INTENT,PendingIntent.class);
+            else if(action.equals("call-decline")) intent=n.extras.getParcelable(Notification.EXTRA_DECLINE_INTENT,PendingIntent.class);
+            else if(action.equals("call-hang-up")) intent=n.extras.getParcelable(Notification.EXTRA_HANG_UP_INTENT,PendingIntent.class);
             else if(action.startsWith("action-") && n.actions!=null) {
                 int index=Integer.parseInt(action.substring(7));
-                if(index>=0 && index<n.actions.length && n.actions[index].getRemoteInputs()==null) intent=n.actions[index].actionIntent;
+                if(index>=0 && index<n.actions.length && (n.actions[index].getRemoteInputs()==null || n.actions[index].getRemoteInputs().length==0)) intent=n.actions[index].actionIntent;
             }
-            ActivityOptions options=ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
             if(intent==null) {
                 Intent launch=action.equals("default")?launchIntent(entry.sbn):null;
-                if(launch!=null) context.startActivityAsUser(launch,options.toBundle(),entry.sbn.getUser());
+                if(launch!=null) context.startActivityAsUser(launch,sendOptions(null),entry.sbn.getUser());
                 return;
             }
-            intent.send(context,0,null,null,null,null,options.toBundle());
+            intent.send(context,0,null,null,null,null,sendOptions(intent));
             if(action.equals("default") && (n.flags & Notification.FLAG_AUTO_CANCEL)!=0 && entry.sbn.isClearable()) cancelNotification(entry.sbn.getKey());
         } catch(Exception e) { Log.w(TAG,"Notification action unavailable: "+e.getClass().getSimpleName()); }
     }
@@ -825,5 +1017,5 @@ public final class NotificationBridge extends NotificationListenerService implem
     }
     private void disconnect() { connected=false; HostChannel current=socket; if(current!=null) closeSocket(current); synchronized(lock) { lock.notifyAll(); } }
     @Override public void close() { stopped=true; disconnect(); synchronized(lock) { forgetAll(); } try { unregisterAsSystemService(); } catch(Exception ignored) { } }
-    public void dump(PrintWriter out) { synchronized(lock) { out.println("LARKSDROID_NOTIFICATIONS_ABI=5; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()); } }
+    public void dump(PrintWriter out) { synchronized(lock) { out.println("LARKSDROID_NOTIFICATIONS_ABI=6; notificationsListening="+listening+" notificationsConnected="+connected+" activeNotifications="+active.size()); } }
 }

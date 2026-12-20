@@ -12,7 +12,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{FileTypeExt, PermissionsExt},
+            fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -83,7 +83,7 @@ impl Bridge {
                     }
                 });
             })?;
-        eprintln!("LARKSDROID_NOTIFICATIONS_ABI=5;");
+        eprintln!("LARKSDROID_NOTIFICATIONS_ABI=6;");
         Ok(Self { stop, path })
     }
 }
@@ -93,6 +93,9 @@ impl Drop for Bridge {
         let _ = fs::remove_file(&self.path);
     }
 }
+fn default_true() -> bool {
+    true
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Action {
@@ -101,6 +104,21 @@ struct Action {
     /// The action's intent name (DeskClock's PAUSE_TIMER, say), or empty.
     #[serde(default)]
     intent: String,
+    /// CallStyle action role: "answer", "decline", "hang_up", or empty.
+    #[serde(default)]
+    role: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct RemoteInputAction {
+    action: String,
+    label: String,
+    #[serde(default)]
+    placeholder: String,
+    #[serde(default)]
+    choices: Vec<String>,
+    #[serde(default = "default_true")]
+    allow_free_form: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -111,12 +129,25 @@ struct Note {
     app: String,
     title: String,
     body: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    big_text: String,
+    #[serde(default)]
+    title_big: String,
+    #[serde(default)]
+    summary_text: String,
+    #[serde(default)]
+    lines: Vec<String>,
     actions: Vec<Action>,
+    #[serde(default)]
+    remote_inputs: Vec<RemoteInputAction>,
+    #[serde(default)]
+    reply_history: Vec<String>,
     urgency: u8,
     ongoing: bool,
     clearable: bool,
-    /// The 48 px app icon as RGBA hex, only when Android names no launcher
-    /// activity; otherwise the desktop entry carries the icon.
+    /// The 48 px app icon as RGBA hex.
     icon: String,
     /// Android's heads-up decision for this post.
     alert: bool,
@@ -125,14 +156,28 @@ struct Note {
     summary: bool,
     /// Milliseconds since the epoch.
     when: i64,
+    #[serde(default = "default_true")]
+    show_when: bool,
     /// Percent, or -1 without a determinate progress bar.
     progress: i32,
+    #[serde(default)]
+    progress_indeterminate: bool,
+    /// Notification.color (0xAARRGGBB as signed 32-bit int; 0 = none).
+    #[serde(default)]
+    color: i32,
+    #[serde(default)]
+    colorized: bool,
     category: String,
     user: u32,
     /// The launcher activity, `package/class`, or empty.
     component: String,
-    /// The 96 px large icon (a contact photo, say) as RGBA hex, or empty.
+    /// The 144 (or 96) px large icon (a contact photo, say) as RGBA hex, or empty.
     large_icon: String,
+    /// BigPictureStyle image as JPEG hex, <= 150 KB raw, or empty.
+    #[serde(default)]
+    picture: String,
+    #[serde(default)]
+    picture_collapsed: bool,
     /// The small icon (the status bar's, white on clear) as RGBA hex: 96 px
     /// (48 px from older SystemUI builds), or empty.
     #[serde(default)]
@@ -284,7 +329,43 @@ impl Note {
             && self.app.len() <= 1024
             && self.title.len() <= 8192
             && self.body.len() <= 32768
-            && [&self.key, &self.version, &self.app, &self.title, &self.body]
+            && self.text.len() <= 32768
+            && self.big_text.len() <= 32768
+            && self.title_big.len() <= 8192
+            && self.summary_text.len() <= 1024
+            && self.lines.len() <= 7
+            && self.lines.iter().all(|l| l.len() <= 4096 && !l.contains('\0'))
+            && self.reply_history.len() <= 3
+            && self
+                .reply_history
+                .iter()
+                .all(|h| h.len() <= 4096 && !h.contains('\0'))
+            && self.picture.len() <= 300_000
+            && self.picture.len().is_multiple_of(2)
+            && self.picture.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.remote_inputs.len() <= 4
+            && self.remote_inputs.iter().all(|r| {
+                r.action
+                    .strip_prefix("action-")
+                    .is_some_and(|n| n.parse::<u8>().is_ok_and(|i| i < 16))
+                    && r.label.len() <= 1024
+                    && !r.label.contains('\0')
+                    && r.placeholder.len() <= 1024
+                    && !r.placeholder.contains('\0')
+                    && r.choices.len() <= 6
+                    && r.choices.iter().all(|c| c.len() <= 512 && !c.contains('\0'))
+            })
+            && [
+                &self.key,
+                &self.version,
+                &self.app,
+                &self.title,
+                &self.body,
+                &self.text,
+                &self.big_text,
+                &self.title_big,
+                &self.summary_text,
+            ]
                 .iter()
                 .all(|s| !s.contains('\0'))
             && self.urgency <= 2
@@ -297,10 +378,11 @@ impl Note {
             && !self.channel_id.contains('\0')
             && self.chronometer >= 0
             && matches!(self.call.as_str(), "" | "incoming" | "ongoing" | "screening")
-            && self
-                .actions
-                .iter()
-                .all(|a| a.intent.len() <= 1024 && !a.intent.contains('\0'))
+            && self.actions.iter().all(|a| {
+                a.intent.len() <= 1024
+                    && !a.intent.contains('\0')
+                    && matches!(a.role.as_str(), "" | "answer" | "decline" | "hang_up")
+            })
             && self.number >= 0
             && self.group.len() <= 512
             && self.category.len() <= 64
@@ -329,9 +411,13 @@ impl Note {
                     && (rgba_hex(icon, 120) || rgba_hex(icon, 96))
             })
             && self.media.as_ref().is_none_or(Media::valid)
-            && self.actions.len() <= 17
+            && self.actions.len() <= 20
             && self.actions.iter().all(|a| {
                 (a.key == "default"
+                    || matches!(
+                        a.key.as_str(),
+                        "call-answer" | "call-decline" | "call-hang-up"
+                    )
                     || a.key
                         .strip_prefix("action-")
                         .is_some_and(|n| n.parse::<u8>().is_ok_and(|i| i < 16)))
@@ -389,7 +475,7 @@ impl Peer {
             let frame: Frame = serde_json::from_slice(&self.buffer[4..length + 4])?;
             self.buffer.drain(..length + 4);
             match frame {
-                Frame::Hello { abi: 5 } if !self.hello => self.hello = true,
+                Frame::Hello { abi: 6 } if !self.hello => self.hello = true,
                 Frame::Active { apps } if self.hello && active::valid(&apps) => {
                     complete.push(Update::Active(apps));
                 }
@@ -452,6 +538,16 @@ impl Peer {
         }
         self.send(command).await
     }
+    async fn reply(&self, note: &Note, action: &str, text: &str) -> Result<()> {
+        let command = serde_json::json!({
+            "type": "reply",
+            "key": note.key,
+            "version": note.version,
+            "action": action,
+            "text": text,
+        });
+        self.send(command).await
+    }
     async fn send(&self, command: serde_json::Value) -> Result<()> {
         let body = serde_json::to_vec(&command)?;
         let mut data = (body.len() as u32).to_be_bytes().to_vec();
@@ -473,6 +569,41 @@ struct Record {
     hidden: bool,
     #[serde(skip)]
     note: Option<Note>,
+    #[serde(skip)]
+    picture_path: Option<PathBuf>,
+}
+impl Record {
+    fn clear_picture(&mut self) {
+        if let Some(path) = self.picture_path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+fn write_picture(id: u64, hex_jpeg: &str) -> Option<PathBuf> {
+    let bytes = hex::decode(hex_jpeg).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let dir = PathBuf::from(runtime).join("larksdroid-media");
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(_) => return None,
+    }
+    let path = dir.join(format!("pic-{id:x}.jpg"));
+    let tmp = path.with_extension("new");
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&tmp)
+        .ok()?;
+    file.write_all(&bytes).ok()?;
+    fs::rename(&tmp, &path).ok()?;
+    Some(path)
 }
 #[derive(Default, Serialize, Deserialize)]
 struct State {
@@ -513,7 +644,13 @@ impl Desktop<'_> {
     /// `quiet` marks a replay of what Android already showed: Larks adds or
     /// updates the card without a banner. Other desktops ignore the `x-larks`
     /// hints.
-    async fn notify(&self, n: &Note, replaces: u32, quiet: bool) -> zbus::Result<u32> {
+    async fn notify(
+        &self,
+        n: &Note,
+        replaces: u32,
+        quiet: bool,
+        picture_path: Option<&std::path::Path>,
+    ) -> zbus::Result<u32> {
         let actions: Vec<&str> = if self.capabilities.iter().any(|c| c == "actions") {
             n.actions
                 .iter()
@@ -522,7 +659,7 @@ impl Desktop<'_> {
         } else {
             vec![]
         };
-        let (icon, hints) = notify_hints(n, quiet);
+        let (icon, hints) = notify_hints(n, quiet, picture_path);
         let body = if self.capabilities.iter().any(|c| c == "body-markup") {
             escape_markup(&n.body)
         } else {
@@ -552,10 +689,17 @@ impl Desktop<'_> {
 }
 /// The Notify icon name and hints for one Android notification. The desktop
 /// entry names the icon when Android named a launcher activity.
-fn notify_hints(n: &Note, quiet: bool) -> (&'static str, HashMap<&'static str, Value<'_>>) {
-    let mut hints: HashMap<&'static str, Value<'_>> = HashMap::new();
+fn notify_hints<'a>(
+    n: &'a Note,
+    quiet: bool,
+    picture_path: Option<&'a std::path::Path>,
+) -> (&'static str, HashMap<&'static str, Value<'a>>) {
+    let mut hints: HashMap<&'static str, Value<'a>> = HashMap::new();
     hints.insert("urgency", Value::from(n.urgency));
-    hints.insert("resident", Value::from(n.ongoing));
+    // Android's NotificationManagerService owns notification lifetime; marking
+    // Android notifications resident stops larksd from emitting a synthetic
+    // NotificationClosed(reason=2) -> dismiss when the user taps an action.
+    hints.insert("resident", Value::from(true));
     hints.insert("x-larks-clearable", Value::from(n.clearable));
     // Android retains sound policy, including channel preferences and DND.
     hints.insert("suppress-sound", Value::from(true));
@@ -564,21 +708,85 @@ fn notify_hints(n: &Note, quiet: bool) -> (&'static str, HashMap<&'static str, V
     if let Some(entry) = &desktop_entry {
         hints.insert("desktop-entry", Value::from(entry.clone()));
     }
-    // Content artwork when Android has it, else the app icon itself.
-    let pixels = if n.large_icon.is_empty() {
-        &n.icon
-    } else {
-        &n.large_icon
-    };
-    if let Ok(pixels) = hex::decode(pixels)
+    // App icon in image-data; large icon separate in x-larks-large-icon.
+    if let Ok(pixels) = hex::decode(&n.icon)
         && !pixels.is_empty()
     {
-        // 48 px app icon, or the 144 (formerly 96) px picture.
         let size = (pixels.len() / 4).isqrt() as i32;
         hints.insert(
             "image-data",
             Value::from((size, size, size * 4, true, 8i32, 4i32, pixels)),
         );
+    }
+    if let Ok(pixels) = hex::decode(&n.large_icon)
+        && !pixels.is_empty()
+    {
+        let size = (pixels.len() / 4).isqrt() as i32;
+        hints.insert(
+            "x-larks-large-icon",
+            Value::from((size, size, size * 4, true, 8i32, 4i32, pixels)),
+        );
+    }
+    if !n.text.is_empty() {
+        hints.insert("x-larks-text", Value::from(n.text.as_str()));
+    }
+    if !n.big_text.is_empty() {
+        hints.insert("x-larks-big-text", Value::from(n.big_text.as_str()));
+    }
+    if !n.title_big.is_empty() {
+        hints.insert("x-larks-title-big", Value::from(n.title_big.as_str()));
+    }
+    if !n.summary_text.is_empty() {
+        hints.insert("x-larks-summary-text", Value::from(n.summary_text.as_str()));
+    }
+    if !n.lines.is_empty() {
+        let lines: Vec<&str> = n.lines.iter().map(String::as_str).collect();
+        hints.insert("x-larks-lines", Value::from(lines));
+    }
+    if n.progress_indeterminate {
+        hints.insert("x-larks-progress-indeterminate", Value::from(true));
+    }
+    if n.color != 0 {
+        hints.insert("x-larks-color", Value::from(n.color as u32));
+    }
+    if n.colorized {
+        hints.insert("x-larks-colorized", Value::from(true));
+    }
+    hints.insert("x-larks-show-when", Value::from(n.show_when));
+    if let Some(path) = picture_path.and_then(|p| p.to_str()) {
+        hints.insert("x-larks-picture", Value::from(path));
+    }
+    if n.picture_collapsed {
+        hints.insert("x-larks-picture-collapsed", Value::from(true));
+    }
+    let roles: Vec<(&str, &str)> = n
+        .actions
+        .iter()
+        .filter(|a| !a.role.is_empty())
+        .map(|a| (a.key.as_str(), a.role.as_str()))
+        .collect();
+    if !roles.is_empty() {
+        hints.insert("x-larks-action-roles", Value::from(roles));
+    }
+    if !n.remote_inputs.is_empty() {
+        let replies: Vec<(&str, &str, &str, Vec<&str>, bool)> = n
+            .remote_inputs
+            .iter()
+            .map(|r| {
+                (
+                    r.action.as_str(),
+                    r.label.as_str(),
+                    r.placeholder.as_str(),
+                    r.choices.iter().map(String::as_str).collect(),
+                    r.allow_free_form,
+                )
+            })
+            .collect();
+        hints.insert("x-larks-replies", Value::from(replies));
+    }
+    if !n.reply_history.is_empty() {
+        let history: Vec<&str> = n.reply_history.iter().map(String::as_str).collect();
+        hints.insert("x-larks-reply-history", Value::from(history));
     }
     if let Ok(pixels) = hex::decode(&n.small_icon)
         && !pixels.is_empty()
@@ -688,6 +896,7 @@ async fn reconcile(
     snapshot: BTreeMap<String, Note>,
     desktop: &Desktop<'_>,
     players: &mut media::Players,
+    pictures: &mut u64,
 ) -> Result<()> {
     let removed: Vec<_> = state
         .records
@@ -697,14 +906,15 @@ async fn reconcile(
         .collect();
     for key in removed {
         players.remove(&key).await;
-        if let Some(record) = state.records.remove(&key) {
+        if let Some(mut record) = state.records.remove(&key) {
+            record.clear_picture();
             if let Some(id) = record.id {
                 desktop.close(id).await;
             }
         }
     }
     for (key, note) in snapshot {
-        upsert(state, key, note, desktop, players, true).await?;
+        upsert(state, key, note, desktop, players, pictures, true).await?;
     }
     Ok(())
 }
@@ -714,6 +924,7 @@ async fn upsert(
     note: Note,
     desktop: &Desktop<'_>,
     players: &mut media::Players,
+    pictures: &mut u64,
     quiet: bool,
 ) -> Result<()> {
     // SystemUI shows a media notification as its player only.
@@ -731,16 +942,34 @@ async fn upsert(
     if changed && note.alert {
         record.hidden = false;
     }
+    let same_picture = !note.picture.is_empty()
+        && record.picture_path.is_some()
+        && record
+            .note
+            .as_ref()
+            .is_some_and(|prev| prev.picture == note.picture);
+    if !same_picture && (changed || (record.picture_path.is_none() && !note.picture.is_empty())) {
+        record.clear_picture();
+        if !note.picture.is_empty() {
+            *pictures += 1;
+            record.picture_path = write_picture(*pictures, &note.picture);
+        }
+    }
     record.version = note.version.clone();
     record.note = Some(note.clone());
     if note.media.is_some() {
+        record.clear_picture();
         if let Some(id) = record.id.take() {
             desktop.close(id).await;
         }
         return Ok(());
     }
     if !state.owner.is_empty() && !record.hidden && (changed || record.id.is_none()) {
-        record.id = Some(desktop.notify(&note, record.id.unwrap_or(0), quiet).await?);
+        record.id = Some(
+            desktop
+                .notify(&note, record.id.unwrap_or(0), quiet, record.picture_path.as_deref())
+                .await?,
+        );
     }
     Ok(())
 }
@@ -831,6 +1060,7 @@ async fn serve(
     let dnd = dnd::Watch::start(commands.clone());
     let nfc = nfc::Service::start(&conn, commands.clone()).await;
     let mut players = media::Players::new(commands);
+    let mut pictures: u64 = 0;
     // Larks emits ActivationToken right before ActionInvoked for one tap.
     let mut activation: Option<(u32, String)> = None;
     loop {
@@ -876,7 +1106,7 @@ async fn serve(
                             if peer
                                 .as_ref()
                                 .unwrap()
-                                .send(serde_json::json!({"type":"hello","abi":5}))
+                                .send(serde_json::json!({"type":"hello","abi":6}))
                                 .await
                                 .is_err()
                             {
@@ -894,7 +1124,14 @@ async fn serve(
                         for update in snapshots {
                             match update {
                                 Update::Snapshot(snapshot) => {
-                                    reconcile(&mut state, snapshot, &desktop, &mut players).await?
+                                    reconcile(
+                                        &mut state,
+                                        snapshot,
+                                        &desktop,
+                                        &mut players,
+                                        &mut pictures,
+                                    )
+                                    .await?
                                 }
                                 Update::Active(apps) => active.set(apps).await,
                                 Update::Alarm(at) => alarm.set(at).await,
@@ -906,6 +1143,7 @@ async fn serve(
                                         note,
                                         &desktop,
                                         &mut players,
+                                        &mut pictures,
                                         false,
                                     )
                                     .await?
@@ -917,7 +1155,8 @@ async fn serve(
                                         .is_some_and(|record| record.version == version)
                                     {
                                         players.remove(&key).await;
-                                        if let Some(record) = state.records.remove(&key) {
+                                        if let Some(mut record) = state.records.remove(&key) {
+                                            record.clear_picture();
                                             if let Some(id) = record.id {
                                                 desktop.close(id).await;
                                             }
@@ -967,7 +1206,7 @@ async fn serve(
                     .iter()
                     .filter_map(|(k, r)| r.note.clone().map(|n| (k.clone(), n)))
                     .collect();
-                reconcile(&mut state, snapshot, &desktop, &mut players).await?;
+                reconcile(&mut state, snapshot, &desktop, &mut players, &mut pictures).await?;
                 state.save(state_path)?;
             }
             Event::Signal(Some(Ok(message))) => {
@@ -1007,6 +1246,25 @@ async fn serve(
                                 if let Some(p) = peer.as_ref() {
                                     if p.command(note, Some(&action)).await.is_err() {
                                         peer = None;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Some("NotificationReplied") => {
+                        let (id, text): (u32, String) = message.body().deserialize()?;
+                        if !text.is_empty() && text.len() <= 4096 {
+                            if let Some(note) = state
+                                .records
+                                .values()
+                                .find(|r| r.id == Some(id))
+                                .and_then(|r| r.note.as_ref())
+                            {
+                                if let Some(ri) = note.remote_inputs.first() {
+                                    if let Some(p) = peer.as_ref() {
+                                        if p.reply(note, &ri.action, &text).await.is_err() {
+                                            peer = None;
+                                        }
                                     }
                                 }
                             }

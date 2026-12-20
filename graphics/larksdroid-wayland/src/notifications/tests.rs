@@ -77,18 +77,27 @@ fn note(version: &str) -> Note {
         app: "Test".into(),
         title: "Hello".into(),
         body: "<b>text & more</b>".into(),
+        text: String::new(),
+        big_text: String::new(),
+        title_big: String::new(),
+        summary_text: String::new(),
+        lines: vec![],
         actions: vec![
             Action {
                 key: "default".into(),
                 label: "Open".into(),
                 intent: String::new(),
+                role: String::new(),
             },
             Action {
                 key: "action-0".into(),
                 label: "Action".into(),
                 intent: String::new(),
+                role: String::new(),
             },
         ],
+        remote_inputs: vec![],
+        reply_history: vec![],
         urgency: 1,
         ongoing: false,
         clearable: true,
@@ -97,11 +106,17 @@ fn note(version: &str) -> Note {
         group: String::new(),
         summary: false,
         when: 1_700_000_000_000,
+        show_when: true,
         progress: -1,
+        progress_indeterminate: false,
+        color: 0,
+        colorized: false,
         category: String::new(),
         user: 0,
         component: String::new(),
         large_icon: String::new(),
+        picture: String::new(),
+        picture_collapsed: false,
         small_icon: String::new(),
         channel: String::new(),
         number: 0,
@@ -200,10 +215,10 @@ fn dbus_and_android_socket_lifecycle() {
         let bridge = serve(&listener, &state, conn, unsafe { libc::getuid() }, &grants);
         let checks = async {
             let socket = Async::<UnixStream>::connect(&path).await.unwrap();
-            frame(&socket, serde_json::json!({"type":"hello","abi":5})).await;
+            frame(&socket, serde_json::json!({"type":"hello","abi":6})).await;
             assert_eq!(
                 reply(&socket).await,
-                serde_json::json!({"type":"hello","abi":5})
+                serde_json::json!({"type":"hello","abi":6})
             );
             snapshot(&socket, &[note("v1")]).await;
             match timeout(rx.recv()).await.unwrap() {
@@ -319,10 +334,10 @@ fn dbus_and_android_socket_lifecycle() {
             // Reconnecting Android sends a snapshot without duplicating an unchanged item.
             drop(socket);
             let socket = Async::<UnixStream>::connect(&path).await.unwrap();
-            frame(&socket, serde_json::json!({"type":"hello","abi":5})).await;
+            frame(&socket, serde_json::json!({"type":"hello","abi":6})).await;
             assert_eq!(
                 reply(&socket).await,
-                serde_json::json!({"type":"hello","abi":5})
+                serde_json::json!({"type":"hello","abi":6})
             );
             snapshot(&socket, &[note("v4")]).await;
             quiet(&rx).await;
@@ -468,7 +483,7 @@ fn deltas_require_sync_and_stale_removal_cannot_delete_newer_versions() {
         known: BTreeMap::new(),
         synced: false,
     };
-    peer.ingest(&encoded(serde_json::json!({"type":"hello","abi":5})))
+    peer.ingest(&encoded(serde_json::json!({"type":"hello","abi":6})))
         .unwrap();
     assert!(
         peer.ingest(&encoded(
@@ -559,7 +574,7 @@ fn launcher_activity_names_the_larksdroid_desktop_entry_and_groups_cross() {
         text: "Hi".into(),
     }];
     assert!(n.valid());
-    let (name, hints) = notify_hints(&n, false);
+    let (name, hints) = notify_hints(&n, false, None);
     assert_eq!(name, "");
     assert_eq!(
         <&str>::try_from(hints.get("desktop-entry").unwrap()).unwrap(),
@@ -574,7 +589,7 @@ fn launcher_activity_names_the_larksdroid_desktop_entry_and_groups_cross() {
     );
     assert!(bool::try_from(hints.get("x-larks-group-summary").unwrap()).unwrap());
     assert_eq!(i32::try_from(hints.get("value").unwrap()).unwrap(), 40);
-    assert!(hints.contains_key("image-data"));
+    assert!(hints.contains_key("x-larks-large-icon"));
     assert!(hints.contains_key("x-larks-messages"));
     assert!(!bool::try_from(hints.get("x-larks-clearable").unwrap()).unwrap());
 }
@@ -640,13 +655,13 @@ fn small_icons_are_96_or_48_px() {
 #[test]
 fn counts_travel_only_when_given() {
     let n = note("1");
-    assert!(!notify_hints(&n, false).1.contains_key("x-larks-number"));
+    assert!(!notify_hints(&n, false, None).1.contains_key("x-larks-number"));
     let n = Note {
         number: 3,
         ..note("1")
     };
     assert!(n.valid());
-    let (_, hints) = notify_hints(&n, false);
+    let (_, hints) = notify_hints(&n, false, None);
     assert_eq!(i32::try_from(hints.get("x-larks-number").unwrap()).unwrap(), 3);
     assert!(!Note { number: -1, ..note("1") }.valid());
 }
@@ -688,7 +703,7 @@ fn alarm_frames_need_hello_and_a_time() {
     let alarm = |at: i64| encoded(serde_json::json!({"type":"alarm","at":at}));
     assert!(peer().ingest(&alarm(1)).is_err());
     let mut peer = peer();
-    peer.ingest(&encoded(serde_json::json!({"type":"hello","abi":5})))
+    peer.ingest(&encoded(serde_json::json!({"type":"hello","abi":6})))
         .unwrap();
     assert!(matches!(
         peer.ingest(&alarm(1_800_000_000_000)).unwrap().as_slice(),

@@ -137,8 +137,8 @@ fn compatibility(root: &Path) -> Result<(String, u16)> {
         return fail("SystemUI.apk lacks the clipboard adapter");
     }
     if !systemui
-        .windows(b"LARKSDROID_NOTIFICATIONS_ABI=5;".len())
-        .any(|w| w == b"LARKSDROID_NOTIFICATIONS_ABI=5;")
+        .windows(b"LARKSDROID_NOTIFICATIONS_ABI=6;".len())
+        .any(|w| w == b"LARKSDROID_NOTIFICATIONS_ABI=6;")
     {
         return fail("SystemUI.apk lacks the notification adapter");
     }
@@ -195,7 +195,7 @@ fn compatibility(root: &Path) -> Result<(String, u16)> {
             return fail(format!("{name} lacks direct framework control ABI 1"));
         }
     }
-    let notifications_abi = b"LARKSDROID_NOTIFICATIONS_ABI=5;";
+    let notifications_abi = b"LARKSDROID_NOTIFICATIONS_ABI=6;";
     if !presenter
         .windows(notifications_abi.len())
         .any(|w| w == notifications_abi)
@@ -412,7 +412,7 @@ mod artifact_tests {
         elf[4] = 2;
         elf[5] = 1;
         elf[18] = 62;
-        elf.extend(format!("LARKSDROID_FRAMEWORK_CONTROL_ABI=1;LARKSDROID_NOTIFICATIONS_ABI=5;LARKSDROID_INPUT_ABI={composer};LARKSDROID_TASK_BACKEND_ABI=6;LARKSDROID_DIRECT_INPUT_ABI=1;LARKSDROID_NATIVE_INPUT_ABI=2;LARKSDROID_HOST_CHANNELS_ABI=1;").bytes());
+        elf.extend(format!("LARKSDROID_FRAMEWORK_CONTROL_ABI=1;LARKSDROID_NOTIFICATIONS_ABI=6;LARKSDROID_INPUT_ABI={composer};LARKSDROID_TASK_BACKEND_ABI=6;LARKSDROID_DIRECT_INPUT_ABI=1;LARKSDROID_NATIVE_INPUT_ABI=2;LARKSDROID_HOST_CHANNELS_ABI=1;").bytes());
         write(&root.join("usr/bin/larksdroid-wayland"), &elf).unwrap();
         write(&root.join("usr/lib/larksdroid/runtime/bin/android.hardware.graphics.composer3-service.larksdroid"), &elf).unwrap();
         elf.extend(format!("LARKSDROID_WINDOW_POLICY_ABI=1;LARKSDROID_VULKAN_CAPABILITIES_ABI=2;LARKSDROID_TASK_BACKEND_ABI=6;LARKSDROID_NATIVE_INPUT_ABI=2;LARKSDROID_INPUT_ABI={java};").bytes());
@@ -430,7 +430,7 @@ mod artifact_tests {
         }
         let d = tempfile::tempdir().unwrap();
         let payload = format!(
-            "LARKSDROID_FRAMEWORK_CONTROL_ABI=1;LARKSDROID_INPUT_ABI={java};LARKSDROID_SYSTEMUI_ABI=1;LARKSDROID_CLIPBOARD_ABI=1;LARKSDROID_HOST_CHANNELS_ABI=1;LARKSDROID_NOTIFICATIONS_ABI=5;LARKSDROID_WINDOW_POLICY_ABI=1;LARKSDROID_VULKAN_CAPABILITIES_ABI=2;LARKSDROID_TASK_BACKEND_ABI=6;LARKSDROID_NATIVE_INPUT_ABI=2;Lcom/android/server/wm/LarksDroidApplicationCatalog;Lcom/android/larksdroid/home/HomeActivity;ro.vendor.larksdroid.surfaceflinger_tasks"
+            "LARKSDROID_FRAMEWORK_CONTROL_ABI=1;LARKSDROID_INPUT_ABI={java};LARKSDROID_SYSTEMUI_ABI=1;LARKSDROID_CLIPBOARD_ABI=1;LARKSDROID_HOST_CHANNELS_ABI=1;LARKSDROID_NOTIFICATIONS_ABI=6;LARKSDROID_WINDOW_POLICY_ABI=1;LARKSDROID_VULKAN_CAPABILITIES_ABI=2;LARKSDROID_TASK_BACKEND_ABI=6;LARKSDROID_NATIVE_INPUT_ABI=2;Lcom/android/server/wm/LarksDroidApplicationCatalog;Lcom/android/larksdroid/home/HomeActivity;ro.vendor.larksdroid.surfaceflinger_tasks"
         );
         write(
             &d.path().join("classes.dex"),
