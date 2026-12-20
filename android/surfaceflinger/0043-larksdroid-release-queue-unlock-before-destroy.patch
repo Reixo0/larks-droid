@@ -1,0 +1,41 @@
+From: Reixo <125610085+Reixo0@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:50:00 +0100
+Subject: [PATCH] larksdroid: unlock mDispatchMutex before destroying ready callbacks
+
+In LarksDroidReleaseQueue::publish() and defer(), `ready` was declared
+after `std::lock_guard dispatch(mDispatchMutex)`. Because C++ destroys
+locals in reverse order, `~ready()` ran while `mDispatchMutex` was still
+held. When a callback held the last strong reference to a LayerHandle
+inside ListenerStats, `~LayerHandle()` called
+`SurfaceFlinger::onHandleDestroyed()` and tried to acquire `mStateLock`,
+deadlocking against SurfaceFlinger's main thread holding `mStateLock` in
+`commit() -> ~Layer() -> callReleaseBufferCallback() -> defer()`.
+
+Declare `ready` before `mDispatchMutex` in both `publish()` and `defer()`
+so callback captures are always destroyed after `mDispatchMutex` is
+released.
+
+diff --git a/services/surfaceflinger/LarksDroidReleaseQueue.h b/services/surfaceflinger/LarksDroidReleaseQueue.h
+index 612bcc3..7a9d4e2 100644
+--- a/services/surfaceflinger/LarksDroidReleaseQueue.h
++++ b/services/surfaceflinger/LarksDroidReleaseQueue.h
+@@ -47,8 +47,8 @@ public:
+     // Completion may use NO_FENCE only when the host has proved all use ended
+     // (or a scene was explicitly rejected before any attachment).
+     bool publish(const std::shared_ptr<Read>& read, Value fence, bool complete = false) {
+-        std::lock_guard dispatch(mDispatchMutex);
+         std::vector<std::function<void()>> ready;
++        std::lock_guard dispatch(mDispatchMutex);
+         {
+             std::lock_guard lock(mMutex);
+             if (read->complete || (read->fence && !complete)) return false;
+@@ -70,8 +70,8 @@ public:
+     // independent buffer releases use none.
+     void defer(const std::vector<Key>& keys, std::vector<const void*> lanes, Callback callback,
+                std::string label = {}) {
+-        std::lock_guard dispatch(mDispatchMutex);
+         std::vector<std::function<void()>> ready;
++        std::lock_guard dispatch(mDispatchMutex);
+         {
+             std::lock_guard lock(mMutex);
+             Job job{{}, std::move(lanes), std::move(callback), std::move(label),
