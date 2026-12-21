@@ -146,6 +146,16 @@ enum Command {
         #[arg(long, default_value = DEFAULT_CELL_SPEC)]
         spec: PathBuf,
     },
+    /// Open one of an Android application's launcher shortcuts.
+    Shortcut {
+        /// Android package name.
+        package: String,
+        /// The shortcut's id.
+        shortcut: String,
+        /// Android user identifier.
+        #[arg(long, default_value_t = 0)]
+        user: u32,
+    },
     /// Open Android's share sheet with plain text ("-" reads it from stdin)
     /// or, with --image, a picture in a folder shared with Android.
     Share {
@@ -330,6 +340,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 package,
                 component,
                 resolution,
+                user,
+            },
+            Command::Shortcut {
+                package,
+                shortcut,
+                user,
+            } => ControlRequest::StartShortcut {
+                package,
+                shortcut,
                 user,
             },
             Command::Share { text, image, user } => ControlRequest::Share {

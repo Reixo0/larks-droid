@@ -31,7 +31,9 @@ mod apk;
 #[path = "framework_control.rs"]
 mod framework_control;
 pub use framework_control::subscribe_applications;
-use framework_control::{framework_request, launch_in_cell, set_dpi_in_cell, share_in_cell};
+use framework_control::{
+    framework_request, launch_in_cell, set_dpi_in_cell, share_in_cell, start_shortcut_in_cell,
+};
 
 #[path = "control_progress.rs"]
 mod progress;
@@ -207,6 +209,22 @@ pub enum ControlRequest {
         /// What to do.
         action: ApplicationAction,
     },
+    /// Read the shortcuts one package publishes for its launcher icon.
+    ApplicationShortcuts {
+        /// Android package name.
+        package: String,
+        /// Android user identifier.
+        user: u32,
+    },
+    /// Open one of a package's shortcuts.
+    StartShortcut {
+        /// Android package name.
+        package: String,
+        /// The shortcut's id, as its package names it.
+        shortcut: String,
+        /// Android user identifier.
+        user: u32,
+    },
     /// Read the density of Android's built-in display, while it runs.
     Display,
     /// Persist the density of Android's single built-in display.
@@ -372,6 +390,30 @@ pub struct ApplicationDetails {
     pub cache_bytes: u64,
 }
 
+/// What a launcher shows for a held icon.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationShortcuts {
+    /// Part of the system image: it cannot be uninstalled.
+    pub system: bool,
+    /// The shortcuts, in the order a launcher shows them.
+    pub items: Vec<ApplicationShortcut>,
+}
+
+/// One shortcut an Android app publishes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationShortcut {
+    /// Its id, unique in its package.
+    pub id: String,
+    /// Localized short label.
+    pub label: String,
+    /// Localized long label, or empty.
+    pub long_label: String,
+    /// Base64-encoded PNG, or empty.
+    pub icon: String,
+}
+
 /// One bounded control response.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -406,6 +448,9 @@ pub struct ControlResponse {
     /// One package's details, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application: Option<ApplicationDetails>,
+    /// One package's shortcuts, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<ApplicationShortcuts>,
     /// The display's density, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<DisplayDensity>,
@@ -584,6 +629,14 @@ impl Daemon {
                 user,
                 action,
             } => self.application_action(peer_uid, &package, user, action),
+            ControlRequest::ApplicationShortcuts { package, user } => {
+                self.application_shortcuts(peer_uid, &package, user)
+            }
+            ControlRequest::StartShortcut {
+                package,
+                shortcut,
+                user,
+            } => self.start_shortcut(peer_uid, &package, &shortcut, user),
         };
         result.unwrap_or_else(|error| self.failure(error.to_string()))
     }
@@ -629,6 +682,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         })
@@ -857,6 +911,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         })
@@ -893,6 +948,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         })
@@ -968,6 +1024,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         })
@@ -1117,6 +1174,48 @@ impl Daemon {
         Ok(self.success(output))
     }
 
+    fn application_shortcuts(
+        &self,
+        peer_uid: u32,
+        package: &str,
+        user: u32,
+    ) -> Result<ControlResponse, ControlError> {
+        validate_package(package)?;
+        validate_android_user(user)?;
+        let active = self.require_active_cell(peer_uid, None)?;
+        let init = active.ready_init(&self.progress)?;
+        let output = framework_request(
+            init,
+            framework_wire::SHORTCUTS,
+            &self.progress,
+            &serde_json::json!({"user":user,"package":package,"size":SHORTCUT_ICON_SIZE}),
+        )?;
+        let shortcuts: ApplicationShortcuts = serde_json::from_str(&output).map_err(|error| {
+            ControlError::Invalid(format!("Android shortcuts are invalid: {error}"))
+        })?;
+        let mut response = self.success(format!("read the shortcuts of {package}"));
+        response.shortcuts = Some(shortcuts);
+        Ok(response)
+    }
+
+    fn start_shortcut(
+        &self,
+        peer_uid: u32,
+        package: &str,
+        shortcut: &str,
+        user: u32,
+    ) -> Result<ControlResponse, ControlError> {
+        validate_package(package)?;
+        validate_shortcut(shortcut)?;
+        validate_android_user(user)?;
+        let active = self.require_active_cell(peer_uid, None)?;
+        let init = active.ready_init(&self.progress)?;
+        let output = start_shortcut_in_cell(init, package, shortcut, user, &self.progress)?;
+        let mut response = self.success(format!("opened a shortcut of {package}"));
+        response.launch = Some(output);
+        Ok(response)
+    }
+
     fn display(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
         let active = self.require_active_cell(peer_uid, None)?;
         let init = active.ready_init(&self.progress)?;
@@ -1162,6 +1261,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         })
@@ -1295,6 +1395,7 @@ impl Daemon {
             diagnostics: None,
             stats: None,
             application: None,
+            shortcuts: None,
             display: None,
             games_driver: None,
         }
@@ -1549,6 +1650,17 @@ fn receive_request(
         ));
     }
     Ok((peer_uid, request, file, streaming))
+}
+
+/// A launcher's 35 dp shortcut icon at the phone's 2.925 px per dp.
+const SHORTCUT_ICON_SIZE: u32 = 104;
+
+/// Shortcut ids are the app's own text; Android's framework looks them up.
+fn validate_shortcut(shortcut: &str) -> Result<(), ControlError> {
+    if shortcut.is_empty() || shortcut.len() > 4096 || shortcut.contains('\0') {
+        return Err(ControlError::Invalid("invalid shortcut id".into()));
+    }
+    Ok(())
 }
 
 fn send_response(stream: &mut UnixStream, response: &ControlResponse) -> Result<(), ControlError> {
@@ -2194,6 +2306,7 @@ mod tests {
                         diagnostics: None,
                         stats: None,
                         application: None,
+                        shortcuts: None,
                         display: None,
                         games_driver: None,
                     },
@@ -2270,6 +2383,26 @@ mod tests {
                 action: ApplicationAction::ClearCache,
             }
         );
+        assert_eq!(
+            parse(r#"{"command":"application_shortcuts","package":"org.example","user":0}"#),
+            ControlRequest::ApplicationShortcuts {
+                package: "org.example".into(),
+                user: 0
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"command":"start_shortcut","package":"org.example","shortcut":"a b","user":0}"#
+            ),
+            ControlRequest::StartShortcut {
+                package: "org.example".into(),
+                shortcut: "a b".into(),
+                user: 0
+            }
+        );
+        assert!(validate_shortcut("new tab").is_ok());
+        assert!(validate_shortcut("").is_err());
+        assert!(validate_shortcut("a\0b").is_err());
         assert_eq!(parse(r#"{"command":"display"}"#), ControlRequest::Display);
         let display = DisplayDensity {
             dpi: 360,

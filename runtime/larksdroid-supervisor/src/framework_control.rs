@@ -89,6 +89,23 @@ pub(super) fn launch_in_cell(
     }
     Ok(output)
 }
+/// Open the package's `shortcut`; returns its task's binding.
+pub(super) fn start_shortcut_in_cell(
+    init: u32,
+    package: &str,
+    shortcut: &str,
+    user: u32,
+    progress: &Reporter,
+) -> Result<String, ControlError> {
+    let request = serde_json::json!({"user":user,"package":package,"shortcut":shortcut});
+    let output = framework_request(init, framework_wire::SHORTCUT_START, progress, &request)?;
+    if !valid_launch_binding(&output) {
+        return Err(ControlError::Invalid(
+            "invalid framework shortcut binding".into(),
+        ));
+    }
+    Ok(output)
+}
 /// Open Android's share sheet holding `item`; returns the chooser task's
 /// binding.
 pub(super) fn share_in_cell(

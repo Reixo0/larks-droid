@@ -32,6 +32,10 @@ pub const CREDENTIAL_ANSWER: u16 = 11;
 pub const CREDENTIAL_CHOSEN: u16 = 12;
 /// Open Android's share sheet for host text (ACTION_SEND in a chooser).
 pub const SHARE: u16 = 13;
+/// Read the shortcuts one package publishes for its launcher icon.
+pub const SHORTCUTS: u16 = 14;
+/// Open one of a package's shortcuts.
+pub const SHORTCUT_START: u16 = 15;
 /// Error bit in a response opcode.
 pub const ERROR: u16 = 0x8000;
 

@@ -108,6 +108,11 @@ final class LarksDroidApplicationCatalog {
         if (drawable == null) {
             drawable = packageManager.getDefaultActivityIcon();
         }
+        return encode(drawable, size);
+    }
+
+    /** `drawable`, centred in a square of `size` pixels, as a base64 PNG. */
+    static String encode(Drawable drawable, int size) {
         Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);

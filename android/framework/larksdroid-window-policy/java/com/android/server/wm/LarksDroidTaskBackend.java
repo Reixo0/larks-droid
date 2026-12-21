@@ -604,6 +604,12 @@ final class LarksDroidTaskBackend {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ActivityOptions options = ActivityOptions.makeBasic();
         options.setLaunchDisplayId(0);
+        // The person asked for this start, so it may come from an app with nothing on screen, as
+        // LauncherAppsService allows for shortcuts; the system behind it holds the permission.
+        if (asUid >= 0) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+        }
         final boolean fills;
         synchronized (mService.mGlobalLock) {
             fills = fillsDisplay(mService.mRootWindowContainer.getDisplayContent(0), bounds);

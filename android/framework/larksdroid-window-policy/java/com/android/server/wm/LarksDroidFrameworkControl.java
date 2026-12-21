@@ -234,6 +234,15 @@ public final class LarksDroidFrameworkControl {
                 // IntentResolver requires a launching package.
                 return backend.launch(chooser, "android", 0, null, "android");
             }
+            case 14: return LarksDroidShortcuts.list(
+                    service.mContext, packageOf(request), request.getInt("size")).toString();
+            case 15: {
+                service.mContext.getSystemService(PowerManager.class).wakeUp(
+                        SystemClock.uptimeMillis(), 1, "larksdroid:shortcut");
+                service.mWindowManager.dismissKeyguard(null, null);
+                return LarksDroidShortcuts.start(
+                        service.mContext, backend, packageOf(request), request.getString("shortcut"));
+            }
             default: throw new IllegalArgumentException("Unknown framework operation");
         }
     }

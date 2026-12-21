@@ -111,7 +111,7 @@ final class LarksDroidPackageControl {
         }
     }
 
-    private static boolean isSystem(ApplicationInfo application) {
+    static boolean isSystem(ApplicationInfo application) {
         return (application.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
     }
 
