@@ -208,6 +208,21 @@ final class LarksDroidTaskBackend {
         mPlacedKeepScreenOn.clear();
     }
 
+    /** The longest a launch may wait for its first frame; the requests after it wait too. */
+    static final long LAUNCH_WAIT_MS = 20_000;
+
+    /**
+     * A launch of ours brings an open task back. Its window may be minimized: shown again here,
+     * within the start itself, or it could never be drawn and the launch would wait for it.
+     * Other starts leave the task hidden, as an app must not restore itself.
+     */
+    void launchReuses(WaitResult result, Task task) {
+        if (result == null || !mLaunches.containsKey(result)) return;
+        if ((task.mForceHiddenFlags & TaskFragment.FLAG_FORCE_HIDDEN_FOR_TASK_ORG) == 0) return;
+        mService.getTransitionController().collect(task);
+        task.setForceHidden(TaskFragment.FLAG_FORCE_HIDDEN_FOR_TASK_ORG, false);
+    }
+
     void launchCompleted(WaitResult result, ActivityRecord record) {
         if (mLaunches.containsKey(result)) mLaunches.put(result, record);
     }
@@ -550,6 +565,8 @@ final class LarksDroidTaskBackend {
         }
         chain.collect(task);
         task.setForceHidden(flag, hidden);
+        // Left before its first frame: whoever waits for that frame would wait for ever.
+        if (hidden) task.forAllActivities(mService.mTaskSupervisor::stopWaitingForActivityVisible);
         if (transition != null) {
             transitions.requestStartTransition(transition, task, null /* remote */, null /* display */);
         }

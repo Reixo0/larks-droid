@@ -38,7 +38,29 @@
                  try {
 --- a/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
 +++ b/services/core/java/com/android/server/wm/ActivityTaskSupervisor.java
-@@ -665,6 +665,7 @@
+@@ -631,11 +631,20 @@
+         }
+         final WaitInfo waitInfo = new WaitInfo(w, r.mActivityComponent, launchingState);
+         mWaitingActivityLaunched.add(waitInfo);
++        // LarksDroid serves the host's requests one by one: a start that is never drawn must
++        // not hold the ones behind it for ever.
++        final long deadline = android.os.SystemClock.uptimeMillis()
++                + LarksDroidTaskBackend.LAUNCH_WAIT_MS;
+         do {
+             try {
+-                mService.mGlobalLock.wait();
++                mService.mGlobalLock.wait(1000);
+             } catch (InterruptedException ignored) {
+             }
++            if (mService.mLarksDroidTasks != null
++                    && android.os.SystemClock.uptimeMillis() >= deadline
++                    && mWaitingActivityLaunched.remove(waitInfo)) {
++                w.timeout = true;
++            }
+         } while (mWaitingActivityLaunched.contains(waitInfo));
+     }
+ 
+@@ -665,6 +674,7 @@
              final WaitResult w = info.mResult;
              w.timeout = timeout;
              w.who = r.mActivityComponent;
@@ -46,7 +68,7 @@
              w.totalTime = totalTime;
              w.launchState = launchState;
              mWaitingActivityLaunched.remove(i);
-@@ -697,6 +698,7 @@
+@@ -697,6 +707,7 @@
                  // Unlike START_TASK_TO_FRONT, When an intent is delivered to top, there
                  // will be no followup launch signals. Assign the result and launched component.
                  w.who = r.mActivityComponent;
@@ -100,3 +122,15 @@
  
              if (mParent != null) {
                  if (mParent instanceof Task) {
+--- a/services/core/java/com/android/server/wm/ActivityStarter.java
++++ b/services/core/java/com/android/server/wm/ActivityStarter.java
+@@ -2538,6 +2538,9 @@
+         mRootWindowContainer.startPowerModeLaunchIfNeeded(false /* forceSend */,
+                 targetTaskTop);
+ 
++        if (mService.mLarksDroidTasks != null) {
++            mService.mLarksDroidTasks.launchReuses(mRequest.waitResult, targetTask);
++        }
+         setTargetRootTaskIfNeeded(targetTaskTop);
+ 
+         if ((mStartFlags & START_FLAG_ONLY_IF_NEEDED) != 0) {
