@@ -23,8 +23,9 @@ import com.android.internal.widget.VerifyCredentialResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -52,6 +53,8 @@ final class LarksDroidCredential {
     private static final Object LOCK = new Object();
     private static String sPassword;
     private static boolean sBooted, sApplied;
+    /** A later try is waiting for Android's wait to end; the worker's alone. */
+    private static boolean sRetrying;
     static final String PROMPT_SERVICE = "larksdroid.credential";
     static final String PROMPT_DESCRIPTOR = "larksdroid.credential.prompts";
     static final int PROMPT_ASK = IBinder.FIRST_CALL_TRANSACTION, PROMPT_END = PROMPT_ASK + 1;
@@ -67,7 +70,7 @@ final class LarksDroidCredential {
         }
     }
     /** LockPatternUtils refuses to verify on the main thread; one worker keeps the order. */
-    private static final ExecutorService WORKER = Executors.newSingleThreadExecutor(
+    private static final ScheduledExecutorService WORKER = Executors.newSingleThreadScheduledExecutor(
             runnable -> { Thread thread = new Thread(runnable, TAG); thread.setDaemon(true); return thread; });
 
     /**
@@ -278,23 +281,17 @@ final class LarksDroidCredential {
     }
     private static void apply(Context context) {
         LockPatternUtils locks = new LockPatternUtils(context);
-        String stored = password();
-        boolean secure = locks.isSecure(0), verified = false;
-        try {
-            if (secure) {
-                try (LockscreenCredential credential = LockscreenCredential.createPassword(stored)) {
-                    verified = locks.verifyCredential(credential, 0, 0).isMatched();
-                }
-                if (!verified) Slog.w(TAG, "Android's credential no longer matches LarksDroid's");
-            } else {
-                try (LockscreenCredential credential = LockscreenCredential.createPassword(stored);
-                        LockscreenCredential none = LockscreenCredential.createNone()) {
-                    verified = locks.setLockCredential(credential, none, 0);
-                }
+        boolean verified = false;
+        if (locks.isSecure(0)) {
+            verified = verify(context);
+        } else {
+            try (LockscreenCredential credential = LockscreenCredential.createPassword(password());
+                    LockscreenCredential none = LockscreenCredential.createNone()) {
+                verified = locks.setLockCredential(credential, none, 0);
                 if (verified) Slog.i(TAG, "Android credential set");
+            } catch (Exception error) {
+                Slog.e(TAG, "Android credential unavailable", error);
             }
-        } catch (Exception error) {
-            Slog.e(TAG, "Android credential unavailable", error);
         }
         SystemProperties.set(STATE, verified ? "verified" : "locked");
         announce();
@@ -317,23 +314,53 @@ final class LarksDroidCredential {
     /** The host session locked or unlocked; LarksDroid's supervisor follows logind's hint. */
     static String hostLocked(Context context, boolean locked) {
         WORKER.execute(() -> {
-            if (!locked) verify(context);
+            if (!locked) settle(context);
             SystemProperties.set(HOST_LOCKED, locked ? "1" : "0");
             announce();
         });
         return "locked=" + locked;
     }
-    private static void verify(Context context) {
+    /**
+     * Whether Android took the password. Wrong ones typed into Android's own screens make it
+     * refuse every password for a while, the right one too, and a restart does not end that
+     * wait: then this tries again once it is over.
+     */
+    private static boolean verify(Context context) {
         String stored = password();
         LockPatternUtils locks = new LockPatternUtils(context);
-        if (stored == null || !locks.isSecure(0)) return;
+        if (stored == null || !locks.isSecure(0)) return false;
         try (LockscreenCredential credential = LockscreenCredential.createPassword(stored)) {
-            if (!locks.verifyCredential(credential, 0, 0).isMatched()) {
+            VerifyCredentialResponse response = locks.verifyCredential(credential, 0, 0);
+            if (response.isMatched()) return true;
+            if (response.hasTimeout() && !response.isCredCertainlyIncorrect()) {
+                retryIn(context, response.getTimeoutAsDuration().toMillis());
+            } else {
                 Slog.w(TAG, "Android's credential no longer matches LarksDroid's");
             }
         } catch (Exception error) {
-            Slog.e(TAG, "Android credential not verified at the host unlock", error);
+            Slog.e(TAG, "Android credential not verified", error);
         }
+        return false;
+    }
+    private static void retryIn(Context context, long millis) {
+        if (sRetrying) return;
+        sRetrying = true;
+        Slog.w(TAG, "Android refuses passwords for " + millis + " ms; trying again then");
+        WORKER.schedule(() -> {
+            sRetrying = false;
+            // Not while the host is locked, once user 0 is unlocked: the host's unlock tries.
+            if (settled() && "1".equals(SystemProperties.get(HOST_LOCKED))) return;
+            settle(context);
+        }, millis + 500, TimeUnit.MILLISECONDS);
+    }
+    private static boolean settled() {
+        return "verified".equals(SystemProperties.get(STATE));
+    }
+    /** Verifies, and tells the cell when that is what unlocked it. */
+    private static void settle(Context context) {
+        if (!verify(context) || settled()) return;
+        SystemProperties.set(STATE, "verified");
+        announce();
     }
     private LarksDroidCredential() { }
 }

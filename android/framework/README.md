@@ -124,7 +124,10 @@ Fingerprints and auth-bound keys need a credential, and the gatekeeper's secure
 user ID comes from it. Once the user reaches its locked boot and the password
 has arrived, the framework verifies it, which unlocks the user, and
 sets `sys.larksdroid.credential=verified`, then asks the activity manager to run
-every process's property callbacks; SystemUI then reports the keyguard gone. The
+every process's property callbacks; SystemUI then reports the keyguard gone.
+Wrong passwords typed into Android's own screens make Android refuse every
+password for a while, across restarts too; the framework then tries again when
+that wait ends, and at each host unlock. The
 window manager marks the keyguard showing before a timeout lock, so SystemUI
 tells the state again on each timeout request.
 
