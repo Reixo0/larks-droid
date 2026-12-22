@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.CHANGE_DEVICE_IDLE_TEMP_WHITELIST" />
     <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
     <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- Android's widgets on the home screen of Larks. -->
+    <uses-permission android:name="android.permission.BIND_APPWIDGET" />
     <application android:label="LarksDroid SystemUI" android:persistent="true"
         android:allowBackup="false" android:allowClearUserData="false"
         android:hardwareAccelerated="false" android:directBootAware="true"
@@ -34,6 +36,13 @@
             android:permission="android.permission.STATUS_BAR_SERVICE" />
         <service android:name=".SystemUISecondaryUserService" android:exported="true"
             android:permission="com.android.systemui.permission.SELF" />
+        <service android:name=".widgets.WidgetService" android:exported="false"
+            android:process=":widgets" />
+        <activity android:name=".widgets.WidgetSetupActivity" android:exported="false"
+            android:process=":widgets" android:hardwareAccelerated="true"
+            android:taskAffinity="" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|fontScale|locale|layoutDirection|keyboard|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".keyguard.KeyguardService" android:exported="true"
             android:permission="android.permission.CONTROL_KEYGUARD" />
         <service android:name=".screenshot.TakeScreenshotService" android:exported="true"

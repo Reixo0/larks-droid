@@ -2043,6 +2043,7 @@ fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentErr
     for name in [
         "clipboard",
         "notifications",
+        "widgets",
         "audio",
         "location",
         "sensors",

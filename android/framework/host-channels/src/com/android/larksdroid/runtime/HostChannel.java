@@ -15,7 +15,8 @@ import java.io.OutputStream;
 /** SDK-only client of system_server's authenticated, setup-only FD delegation. */
 public final class HostChannel implements AutoCloseable {
     public static final String BUILD_ABI = "LARKSDROID_HOST_CHANNELS_ABI=1;";
-    public static final int TEXT_INPUT = 1, CLIPBOARD = 2, NOTIFICATIONS = 3;
+    public static final int TEXT_INPUT = 1, CLIPBOARD = 2, NOTIFICATIONS = 3,
+            WIDGETS = 4;
     private final ParcelFileDescriptor descriptor;
     private final InputStream input;
     private final OutputStream output;
@@ -47,6 +48,7 @@ public final class HostChannel implements AutoCloseable {
             }
         }
     }
+    public FileDescriptor getFileDescriptor() { return descriptor.getFileDescriptor(); }
     public InputStream getInputStream() { return input; }
     public OutputStream getOutputStream() { return output; }
     public void setSoTimeout(int millis) throws IOException {

@@ -85,6 +85,7 @@ final class LarksDroidHostChannels {
                 if (channel == 1 && uid == ime) name = "text-input";
                 else if (channel == 2 && uid == systemui) name = "clipboard";
                 else if (channel == 3 && uid == systemui) name = "notifications";
+                else if (channel == 4 && uid == systemui) name = "widgets";
                 else continue;
                 String path = "/dev/socket/larksdroid-framework-host/" + name;
                 try (LocalSocket host = new LocalSocket()) {

@@ -20,6 +20,7 @@ mod presentation_audit;
 mod readiness;
 mod resize;
 mod text_input;
+mod widgets;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
@@ -3520,6 +3521,10 @@ fn run() -> Result<(), PresenterError> {
     );
     larksdroid_cpu_placement::current(larksdroid_cpu_placement::Role::Graphics);
     let _notifications = notifications?;
+    widgets::start(
+        socket_path.with_file_name("widgets.sock"),
+        socket_path.with_file_name("widgets-shell.sock"),
+    )?;
 
     let render_file = OpenOptions::new()
         .read(true)
