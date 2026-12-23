@@ -814,6 +814,7 @@ dependencies = [
  "larksdroid-contracts",
  "larksdroid-cpu-placement",
  "larksdroid-supervisor",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",
