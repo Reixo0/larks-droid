@@ -25,7 +25,9 @@ public class SystemUIService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         if (UserHandle.myUserId() != 0) return;
-        callbacks = new StatusBarCallbacks();
+        notifications = new com.android.systemui.notifications.NotificationBridge(this);
+        callbacks = new StatusBarCallbacks(
+                new com.android.systemui.toast.HostToast(this, notifications));
         try {
             IStatusBarService.Stub.asInterface(ServiceManager.getService("statusbar"))
                     .registerStatusBar(callbacks);
@@ -34,7 +36,6 @@ public class SystemUIService extends Service {
         }
         clipboard = new com.android.systemui.clipboard.ClipboardBridge(this);
         clipboard.start();
-        notifications = new com.android.systemui.notifications.NotificationBridge(this);
         notifications.start();
         audioRoles = new com.android.systemui.audio.AudioRoles(this);
         audioRoles.start();

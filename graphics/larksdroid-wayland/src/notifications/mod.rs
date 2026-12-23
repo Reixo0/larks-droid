@@ -440,6 +440,9 @@ enum Frame {
     Alarm { at: i64 },
     /// NFC: -1 no adapter, 0 off, 1 on.
     Nfc { state: i32 },
+    /// An app's text toast, in place of the one showing.
+    Toast(toast::Toast),
+    ToastHide,
 }
 struct Peer {
     socket: Async<UnixStream>,
@@ -456,6 +459,8 @@ enum Update {
     Active(Vec<active::App>),
     Alarm(i64),
     Nfc(i32),
+    Toast(toast::Toast),
+    ToastHide,
 }
 impl Peer {
     fn ingest(&mut self, bytes: &[u8]) -> Result<Vec<Update>> {
@@ -481,6 +486,10 @@ impl Peer {
                 }
                 Frame::Alarm { at } if self.hello && at >= 0 => complete.push(Update::Alarm(at)),
                 Frame::Nfc { state } if self.hello => complete.push(Update::Nfc(state)),
+                Frame::Toast(toast) if self.hello && toast.valid() => {
+                    complete.push(Update::Toast(toast));
+                }
+                Frame::ToastHide if self.hello => complete.push(Update::ToastHide),
                 Frame::Begin if self.hello && self.snapshot.is_none() => {
                     self.snapshot = Some(BTreeMap::new())
                 }
@@ -1056,6 +1065,7 @@ async fn serve(
     let (commands, requests) = async_channel::bounded(32);
     let active = active::Service::start(&conn, commands.clone()).await;
     let alarm = alarm::Service::start(&conn).await;
+    let toasts = toast::Service::start(&conn).await;
     let _resume = media::Resume::start(&conn, commands.clone()).await;
     let dnd = dnd::Watch::start(commands.clone());
     let nfc = nfc::Service::start(&conn, commands.clone()).await;
@@ -1136,6 +1146,8 @@ async fn serve(
                                 Update::Active(apps) => active.set(apps).await,
                                 Update::Alarm(at) => alarm.set(at).await,
                                 Update::Nfc(state) => nfc.set(state).await,
+                                Update::Toast(toast) => toasts.show(&toast).await,
+                                Update::ToastHide => toasts.hide().await,
                                 Update::Post(note) => {
                                     upsert(
                                         &mut state,
@@ -1321,5 +1333,6 @@ mod alarm;
 mod dnd;
 mod nfc;
 mod media;
+mod toast;
 #[cfg(test)]
 mod tests;

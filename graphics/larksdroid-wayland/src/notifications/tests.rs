@@ -715,3 +715,33 @@ fn alarm_frames_need_hello_and_a_time() {
     ));
     assert!(peer.ingest(&alarm(-1)).is_err());
 }
+
+#[test]
+fn toasts_come_and_go_beside_notifications() {
+    let encoded = |value: serde_json::Value| {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let mut frame = (bytes.len() as u32).to_be_bytes().to_vec();
+        frame.extend(bytes);
+        frame
+    };
+    let mut peer = Peer {
+        socket: Async::new(UnixStream::pair().unwrap().0).unwrap(),
+        buffer: vec![],
+        hello: false,
+        snapshot: None,
+        known: BTreeMap::new(),
+        synced: false,
+    };
+    peer.ingest(&encoded(serde_json::json!({"type":"hello","abi":6})))
+        .unwrap();
+    let toast = |icon: &str| {
+        encoded(serde_json::json!({"type":"toast","text":"Copied","icon":icon,"lines":2}))
+    };
+    let mut frames = toast("ff8000ff");
+    frames.extend(encoded(serde_json::json!({"type":"toast_hide"})));
+    assert!(matches!(
+        peer.ingest(&frames).unwrap().as_slice(),
+        [Update::Toast(_), Update::ToastHide]
+    ));
+    assert!(peer.ingest(&toast("ff80")).is_err());
+}

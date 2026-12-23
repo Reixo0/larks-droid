@@ -19,7 +19,17 @@ import com.android.systemui.biometrics.HostFingerprint;
 import com.android.systemui.compat.EmptyStatusBar;
 import java.io.IOException;
 
-final class StatusBarCallbacks extends EmptyStatusBar {
+public final class StatusBarCallbacks extends EmptyStatusBar {
+    /** Where text toasts are shown. */
+    public interface Toasts {
+        void show(int uid, String packageName, IBinder token, CharSequence text,
+                ITransientNotificationCallback callback);
+        void hide(String packageName, IBinder token);
+    }
+    private final Toasts toasts;
+    /** With nowhere to show toasts they end at once. */
+    StatusBarCallbacks() { this(null); }
+    StatusBarCallbacks(Toasts toasts) { this.toasts = toasts; }
     /**
      * The host shows both ways through: the fingerprint sensor, and its own screen lock where the
      * app accepts the device credential, the Android credential being LarksDroid's own. With both,
@@ -63,7 +73,10 @@ final class StatusBarCallbacks extends EmptyStatusBar {
     @Override public void showToast(int uid, String packageName, IBinder token, CharSequence text,
             IBinder windowToken, int duration, ITransientNotificationCallback callback,
             int displayId) throws RemoteException {
-        Unsupported.report("text toast forwarding");
+        if (toasts != null) {
+            toasts.show(uid, packageName, token, text, callback);
+            return;
+        }
         // Nothing was shown. Complete the callback and release the framework window token.
         try {
             if (callback != null) callback.onToastHidden();
@@ -71,6 +84,9 @@ final class StatusBarCallbacks extends EmptyStatusBar {
             INotificationManager.Stub.asInterface(ServiceManager.getService("notification"))
                     .finishToken(packageName, token);
         }
+    }
+    @Override public void hideToast(String packageName, IBinder token) {
+        if (toasts != null) toasts.hide(packageName, token);
     }
     @Override public void passThroughShellCommand(String[] args, ParcelFileDescriptor fd) {
         close(fd);

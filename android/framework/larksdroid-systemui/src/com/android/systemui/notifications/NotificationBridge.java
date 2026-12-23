@@ -77,6 +77,35 @@ public final class NotificationBridge extends NotificationListenerService implem
     private final HashMap<String, Media> media = new HashMap<>();
     private long generation;
     private boolean dirty;
+    /** Toasts to show and hide that the host has not been told of; under lock. */
+    private final java.util.ArrayDeque<Toast> toasts = new java.util.ArrayDeque<>();
+    private static final int MAX_TOASTS = 16;
+    /** 24 dp on the phone's own screen. */
+    private static final int TOAST_ICON = 72;
+    /** A toast, or with no text the end of the one showing. */
+    private static final class Toast {
+        final String text;
+        final Drawable icon;
+        final int lines;
+        Toast(String text, Drawable icon, int lines) { this.text=text; this.icon=icon; this.lines=lines; }
+    }
+    /** Shows a toast on the host, over the last one; [lines] is 0 for as many as it takes. */
+    public void toast(CharSequence text, Drawable icon, int lines) { queue(new Toast(text(text,1024),icon,lines)); }
+    public void hideToast() { queue(new Toast(null,null,0)); }
+    private void queue(Toast toast) {
+        synchronized(lock) {
+            // A toast is for now: one the host cannot show is dropped.
+            if(!connected) return;
+            if(toasts.size()>=MAX_TOASTS) toasts.removeFirst();
+            toasts.add(toast); lock.notifyAll();
+        }
+    }
+    private static JSONObject encode(Toast toast) throws org.json.JSONException {
+        if(toast.text==null) return new JSONObject().put("type","toast_hide");
+        String icon="";
+        if(toast.icon!=null) try { icon=pixels(toast.icon,TOAST_ICON); } catch(Exception ignored) { }
+        return new JSONObject().put("type","toast").put("text",toast.text).put("icon",icon).put("lines",toast.lines);
+    }
     private volatile boolean stopped, connected, listening;
     private volatile HostChannel socket;
     private static final class Entry {
@@ -239,7 +268,7 @@ public final class NotificationBridge extends NotificationListenerService implem
                 connected=true;
                 Thread writer=new Thread(() -> writeSnapshots(current,out),"larksdroid-notifications-out");
                 writer.setDaemon(true); writer.start();
-                synchronized(lock) { dirty=true; appsDirty=true; lock.notifyAll(); }
+                synchronized(lock) { dirty=true; appsDirty=true; toasts.clear(); lock.notifyAll(); }
                 try {
                     while(!stopped) {
                         int length=input.readInt();
@@ -268,11 +297,14 @@ public final class NotificationBridge extends NotificationListenerService implem
                 ArrayList<Entry> entries;
                 HashSet<String> alerts;
                 boolean apps;
+                ArrayList<Toast> said;
                 synchronized(lock) {
-                    while(!stopped && connected && !appsDirty && (!dirty || !listening)) lock.wait();
+                    while(!stopped && connected && !appsDirty && toasts.isEmpty() && (!dirty || !listening)) lock.wait();
                     if(stopped || !connected) return;
                     apps=appsDirty; appsDirty=false;
+                    said=new ArrayList<>(toasts); toasts.clear();
                 }
+                for(Toast toast:said) send(out,encode(toast));
                 if(apps) {
                     send(out,new JSONObject().put("type","active").put("apps",activeApps.list()));
                     send(out,new JSONObject().put("type","alarm").put("at",nextAlarm()));

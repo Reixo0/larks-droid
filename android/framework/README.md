@@ -35,8 +35,9 @@ in front. SystemUI starts the sensor at once, answers a match as confirmed and
 hands any error other than a rejected finger or a timeout to the app. A prompt
 with no sensor to use, such as a credential-only request, cancels without
 credential attestation. Quick
-settings tile requests return a negative result, and text toasts complete their
-hidden callback and release the framework token. Screenshot requests complete
+settings tile requests return a negative result. Text toasts are shown by the
+host (`org.larksdroid.Toast`), and SystemUI reports them shown and hidden to the
+app and releases the framework token. Screenshot requests complete
 without an image, media projection requests cancel, and shell/proto output file
 descriptors close. A cell with an Android credential is reported as locked until the
 framework verifies LarksDroid's own; there is no credential-entry UI. Desktop locking
