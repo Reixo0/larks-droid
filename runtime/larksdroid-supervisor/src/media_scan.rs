@@ -166,7 +166,7 @@ fn has_mount(mountinfo: &str, point: &str) -> bool {
 }
 
 /// Waits up to `timeout` for `stop`; true once it is signalled.
-fn stopped(stop: &OwnedFd, timeout: Duration) -> bool {
+pub(super) fn stopped(stop: &OwnedFd, timeout: Duration) -> bool {
     let mut fd = libc::pollfd {
         fd: stop.as_raw_fd(),
         events: libc::POLLIN,
@@ -178,7 +178,7 @@ fn stopped(stop: &OwnedFd, timeout: Duration) -> bool {
     ready > 0 || (ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted)
 }
 
-fn owned(fd: i32) -> io::Result<OwnedFd> {
+pub(super) fn owned(fd: i32) -> io::Result<OwnedFd> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }

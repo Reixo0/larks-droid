@@ -61,6 +61,8 @@ mod credential_prompt;
 
 #[path = "ui_mode.rs"]
 mod ui_mode;
+#[path = "zone_watch.rs"]
+mod zone_watch;
 
 #[path = "games_driver.rs"]
 mod games_driver;
@@ -515,6 +517,8 @@ struct ActiveCell {
     _media: Option<media_scan::MediaWatch>,
     /// Tells Android's keyguard whether the host session is locked.
     _host_lock: Option<host_lock::Watch>,
+    /// Keeps Android's time zone the host's.
+    _zone: Option<zone_watch::ZoneWatch>,
     _fprintd_relay: Option<host_lock::Watch>,
     /// Answers Android's credential prompts with the host's screen lock.
     _credential_prompts: Option<host_lock::Watch>,
@@ -686,6 +690,7 @@ impl Daemon {
             started: Instant::now(),
             _media: media_scan::start(&spec, spec_path, &self.config.supervisor),
             _host_lock: host_lock::start(&spec),
+            _zone: zone_watch::start(&spec),
             _fprintd_relay: fprintd_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
         });
