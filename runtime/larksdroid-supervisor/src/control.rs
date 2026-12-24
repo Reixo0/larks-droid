@@ -252,6 +252,15 @@ pub enum ControlRequest {
         /// Bold text when true.
         bold: bool,
     },
+    /// Tell Android how tall the host's status bar is and which apps fill the
+    /// screen whatever aspect ratio they allow.
+    SetScreen {
+        /// The bar's height in tenths of the host's dp, portrait then
+        /// landscape.
+        status_bar: [u32; 2],
+        /// Their package names.
+        full_screen: Vec<String>,
+    },
     /// Read the OpenGL driver games start with.
     GamesDriver,
     /// Keep an OpenGL driver for games; each takes it when it next starts.
@@ -626,6 +635,9 @@ impl Daemon {
                 self.set_monet_palette(peer_uid, &palette)
             }
             ControlRequest::SetText { size, bold } => self.set_text(peer_uid, size, bold),
+            ControlRequest::SetScreen { status_bar, full_screen } => {
+                self.set_screen(peer_uid, status_bar, &full_screen)
+            }
             ControlRequest::GamesDriver => self.games_driver(peer_uid),
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
             ControlRequest::Stats => self.stats(peer_uid),
@@ -1304,6 +1316,20 @@ impl Daemon {
         let active = self.require_active_cell(peer_uid, None)?;
         ui_mode::set_text(active.ready_init(&self.progress)?, size, bold)?;
         Ok(self.success("Android text size updated"))
+    }
+
+    fn set_screen(
+        &self,
+        peer_uid: u32,
+        status_bar: [u32; 2],
+        full_screen: &[String],
+    ) -> Result<ControlResponse, ControlError> {
+        for package in full_screen {
+            validate_package(package)?;
+        }
+        let active = self.require_active_cell(peer_uid, None)?;
+        ui_mode::set_screen(active.ready_init(&self.progress)?, status_bar, full_screen)?;
+        Ok(self.success("Android screen updated"))
     }
 
     fn games_driver(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {

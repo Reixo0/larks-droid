@@ -16,7 +16,7 @@ new file mode 100644
 index 00000000..554fd11d
 --- /dev/null
 +++ b/services/core/java/com/android/server/wm/LarksDroidSystemBarInsets.java
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,112 @@
 +/*
 + * Copyright (C) 2026 Droidloom
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -46,7 +46,7 @@ index 00000000..554fd11d
 +final class LarksDroidSystemBarInsets {
 +    /** The host's reference short side, in its dp: 1216 px at 468 dpi. */
 +    static final float HOST_SHORT_SIDE_DP = 1216f * 160f / 468f;
-+    /** The host's status bar: its row is centred 13.85 dp from the top. */
++    /** The host's status bar with no display cutout picked: see LarksDroidScreen. */
 +    static final float STATUS_HEIGHT_DP = 27.7f;
 +    /** navigation_bar_height, gestural navigation overlay. */
 +    static final float NAVIGATION_HEIGHT_DP = 24f;
@@ -103,21 +103,23 @@ index 00000000..554fd11d
 +        final int hidden = hiddenBars(window);
 +        final boolean statusShown = (hidden & Type.statusBars()) == 0;
 +        final boolean navigationShown = (hidden & Type.navigationBars()) == 0;
-+        final int status = pixels(STATUS_HEIGHT_DP, shortSide);
++        final int status = pixels(LarksDroidScreen.statusHeightDp(state.getDisplayFrame()), shortSide);
 +        final int navigation = pixels(NAVIGATION_HEIGHT_DP, shortSide);
 +        final int gesture = pixels(GESTURE_HEIGHT_DP, shortSide);
 +        final int edge = pixels(BACK_EDGE_DP, shortSide);
++        // InsetsSource.equals leaves attached insets out: without a frame that follows the
++        // height, open apps would take a new one for no change.
 +        final Insets top = Insets.of(0, status, 0, 0);
 +        state.addSource(new InsetsSource(STATUS_ID, Type.statusBars())
-+                .setAttachedInsets(top).setVisible(statusShown)
++                .setAttachedInsets(top).setFrame(0, 0, 0, status).setVisible(statusShown)
 +                .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
 +        state.addSource(new InsetsSource(TAPPABLE_ID, Type.tappableElement())
-+                .setAttachedInsets(top).setVisible(statusShown));
++                .setAttachedInsets(top).setFrame(0, 0, 0, status).setVisible(statusShown));
 +        state.addSource(new InsetsSource(NAVIGATION_ID, Type.navigationBars())
 +                .setAttachedInsets(Insets.of(0, 0, 0, navigation)).setVisible(navigationShown)
 +                .setFlags(InsetsSource.FLAG_SUPPRESS_SCRIM));
 +        state.addSource(new InsetsSource(TOP_GESTURE_ID, Type.mandatorySystemGestures())
-+                .setAttachedInsets(top).setVisible(true));
++                .setAttachedInsets(top).setFrame(0, 0, 0, status).setVisible(true));
 +        state.addSource(new InsetsSource(BOTTOM_GESTURE_ID, Type.mandatorySystemGestures())
 +                .setAttachedInsets(Insets.of(0, 0, 0, gesture)).setVisible(true));
 +        state.addSource(new InsetsSource(LEFT_GESTURE_ID, Type.systemGestures())
@@ -208,7 +210,7 @@ new file mode 100644
 index 00000000..1263ec60
 --- /dev/null
 +++ b/services/tests/wmtests/src/com/android/server/wm/LarksDroidSystemBarInsetsTest.java
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,151 @@
 +/*
 + * Copyright (C) 2026 Droidloom
 + * SPDX-License-Identifier: GPL-3.0-or-later
@@ -227,6 +229,7 @@ index 00000000..1263ec60
 +import static android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD;
 +import static android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
 +import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotEquals;
 +import static org.junit.Assert.assertNull;
 +import static org.junit.Assert.assertTrue;
 +
@@ -280,6 +283,21 @@ index 00000000..1263ec60
 +        assertEquals(Insets.of(0, STATUS, 0, 0),
 +                calculate(state, new Rect(0, 0, 2688, 1216)).getInsets(tappableElement()));
 +        assertEquals(28, LarksDroidSystemBarInsets.pixels(27.7f, 0));
++    }
++
++    /** An open app only takes insets that differ by InsetsState.equals. */
++    @Test
++    public void anotherBarHeightIsAChange() {
++        final InsetsState low = LarksDroidSystemBarInsets.apply(new InsetsState(), 1216, null);
++        final InsetsState high = LarksDroidSystemBarInsets.apply(new InsetsState(), 1824, null);
++        assertNotEquals(low.peekSource(statusSource(low)), high.peekSource(statusSource(high)));
++    }
++
++    private static int statusSource(InsetsState state) {
++        for (int i = 0; i < state.sourceSize(); ++i) {
++            if (state.sourceAt(i).getType() == statusBars()) return state.sourceAt(i).getId();
++        }
++        throw new AssertionError("no status bar");
 +    }
 +
 +    @Test

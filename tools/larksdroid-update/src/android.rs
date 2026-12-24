@@ -499,6 +499,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0011-larksdroid-host-ime-without-client-animation.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0012-larksdroid-full-screen-apps.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {

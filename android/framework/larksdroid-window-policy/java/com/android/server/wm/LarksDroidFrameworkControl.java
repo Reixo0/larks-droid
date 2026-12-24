@@ -38,6 +38,7 @@ public final class LarksDroidFrameworkControl {
         if (!LarksDroidFrameworkNative.start()) throw new IllegalStateException("Framework native listener unavailable");
         configure();
         LarksDroidCredential.register(service.mContext);
+        LarksDroidScreen.follow(service);
         BroadcastReceiver changes = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) { LarksDroidFrameworkNative.catalogChanged(); }
         };

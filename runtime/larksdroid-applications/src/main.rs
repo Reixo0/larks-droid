@@ -13,6 +13,7 @@ use clap::Parser;
 use larksdroid_applications::{CatalogPaths, ControlCatalog, reconcile, remove_managed};
 use larksdroid_supervisor::control::DEFAULT_CONTROL_SOCKET;
 
+mod screen;
 mod text;
 mod theme;
 
@@ -63,6 +64,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     theme::follow(cli.socket.clone());
     text::follow(cli.socket.clone());
+    screen::follow(cli.socket.clone());
     loop {
         let mut events = match subscribe_applications(&cli.socket) {
             Ok(stream) => stream,

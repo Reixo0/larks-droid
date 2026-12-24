@@ -41,27 +41,55 @@ fn settings_path() -> Option<PathBuf> {
         .map(|config| config.join("larks/settings.json"))
 }
 
-fn read(path: &Path) -> Option<Text> {
-    Text::of(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
+/// Something in Larks's settings that Android is given.
+pub trait Followed: Clone + PartialEq + Send + 'static {
+    /// What the log calls it.
+    const NAME: &'static str;
+
+    /// Its value in the settings; None leaves Android's alone.
+    fn of(document: &Value) -> Option<Self>;
+
+    fn request(&self) -> ControlRequest;
+}
+
+impl Followed for Text {
+    const NAME: &'static str = "text size";
+
+    fn of(document: &Value) -> Option<Self> {
+        Text::of(document)
+    }
+
+    fn request(&self) -> ControlRequest {
+        let Text { size, bold } = *self;
+        ControlRequest::SetText { size, bold }
+    }
+}
+
+fn read<T: Followed>(path: &Path) -> Option<T> {
+    T::of(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
+}
+
+pub fn follow(socket: PathBuf) {
+    follow_setting::<Text>(socket);
 }
 
 /// Follows the settings on a thread of its own for the life of the process.
-pub fn follow(socket: PathBuf) {
+pub fn follow_setting<T: Followed>(socket: PathBuf) {
     let Some(path) = settings_path() else {
         return;
     };
     let spawned = thread::Builder::new()
-        .name("larksdroid-text".into())
-        .spawn(move || watch(&socket, &path));
+        .name("larksdroid-set".into())
+        .spawn(move || watch::<T>(&socket, &path));
     if let Err(error) = spawned {
-        eprintln!("larksdroid-applications: text size follow unavailable: {error}");
+        eprintln!("larksdroid-applications: {} follow unavailable: {error}", T::NAME);
     }
 }
 
-fn watch(socket: &Path, path: &Path) {
+fn watch<T: Followed>(socket: &Path, path: &Path) {
     let folder = path.parent().unwrap_or(path);
     let mut buffer = [MaybeUninit::uninit(); 1024];
-    let mut given = None;
+    let mut given: Option<T> = None;
     let mut reported = false;
     loop {
         // Watched before the file is read, so no change falls in between.
@@ -69,15 +97,15 @@ fn watch(socket: &Path, path: &Path) {
         let events = match changes(folder) {
             Ok(events) => events,
             Err(error) => {
-                eprintln!("larksdroid-applications: text size not followed: {error}");
+                eprintln!("larksdroid-applications: {} not followed: {error}", T::NAME);
                 return;
             }
         };
         let mut events = inotify::Reader::new(events, &mut buffer);
         loop {
             let wanted = read(path);
-            if let Some(text) = wanted.filter(|_| wanted != given) {
-                match give(socket, text) {
+            if let Some(value) = wanted.as_ref().filter(|_| wanted != given) {
+                match give(socket, &value.request()) {
                     Ok(()) => {
                         given = wanted;
                         reported = false;
@@ -85,7 +113,7 @@ fn watch(socket: &Path, path: &Path) {
                     Err(why) => {
                         // Android is stopped or still booting: once in the log.
                         if !reported {
-                            eprintln!("larksdroid-applications: text size deferred: {why}");
+                            eprintln!("larksdroid-applications: {} deferred: {why}", T::NAME);
                             reported = true;
                         }
                         thread::sleep(RETRY);
@@ -112,9 +140,8 @@ fn changes(folder: &Path) -> rustix::io::Result<OwnedFd> {
     Ok(events)
 }
 
-fn give(socket: &Path, text: Text) -> Result<(), String> {
-    let Text { size, bold } = text;
-    match request(socket, &ControlRequest::SetText { size, bold }) {
+fn give(socket: &Path, wanted: &ControlRequest) -> Result<(), String> {
+    match request(socket, wanted) {
         Ok(response) if response.ok => Ok(()),
         Ok(response) => Err(response.message),
         Err(error) => Err(error.to_string()),

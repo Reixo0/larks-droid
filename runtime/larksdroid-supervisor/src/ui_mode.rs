@@ -66,6 +66,50 @@ pub(super) fn set_text(pid: u32, size: u32, bold: bool) -> Result<(), ControlErr
     Ok(())
 }
 
+/// The heights a status bar may have, in tenths of a dp.
+const STATUS_BARS: std::ops::RangeInclusive<u32> = 1..=960;
+/// Room for a few hundred packages.
+const MAX_FULL_SCREEN_BYTES: usize = 32_768;
+
+/// Tells Android how tall the host's status bar is, in tenths of a dp, and
+/// which packages fill the screen. LarksDroidScreen follows both.
+pub(super) fn set_screen(
+    pid: u32,
+    status_bar: [u32; 2],
+    full_screen: &[String],
+) -> Result<(), ControlError> {
+    let heights = status_heights(status_bar)?;
+    let apps = full_screen.join(",");
+    if apps.len() > MAX_FULL_SCREEN_BYTES {
+        return Err(ControlError::Invalid("too many full screen apps".into()));
+    }
+    for (key, value) in [
+        ("larksdroid_status_bar", heights.as_str()),
+        ("larksdroid_full_screen_apps", apps.as_str()),
+    ] {
+        // `settings put` takes no empty value.
+        if value.is_empty() {
+            settings(pid, &["delete", "secure", key])?;
+            continue;
+        }
+        put(pid, "secure", key, value)?;
+        if settings(pid, &["get", "secure", key])?.trim() != value {
+            return Err(ControlError::Invalid(format!("Android did not keep {key}")));
+        }
+    }
+    Ok(())
+}
+
+fn status_heights(status_bar: [u32; 2]) -> Result<String, ControlError> {
+    if status_bar.iter().any(|height| !STATUS_BARS.contains(height)) {
+        return Err(ControlError::Invalid(format!(
+            "status bar height {status_bar:?} is out of range"
+        )));
+    }
+    let [portrait, landscape] = status_bar.map(|tenths| format!("{}.{}", tenths / 10, tenths % 10));
+    Ok(format!("{portrait},{landscape}"))
+}
+
 /// Android writes a number back its own way: 1.30 as 1.3.
 fn same_number(kept: &str, value: &str) -> bool {
     match (kept.trim().parse::<f32>(), value.parse::<f32>()) {
@@ -111,7 +155,7 @@ fn check_result(output: &str, value: &str) -> Result<(), ControlError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_result, font_scale, same_number};
+    use super::{check_result, font_scale, same_number, status_heights};
 
     #[test]
     fn a_font_size_is_androids_scale() {
@@ -120,6 +164,13 @@ mod tests {
         assert!(font_scale(20).is_err());
         assert!(same_number("1.3\n", "1.30"));
         assert!(!same_number("null\n", "1.00"));
+    }
+
+    #[test]
+    fn status_bar_heights_are_written_in_dp() {
+        assert_eq!(status_heights([277, 480]).unwrap(), "27.7,48.0");
+        assert!(status_heights([0, 280]).is_err());
+        assert!(status_heights([280, 961]).is_err());
     }
 
     #[test]

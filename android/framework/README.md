@@ -116,6 +116,11 @@ orientation requests: the host turns it for the front app's requested orientatio
 and until then the activity keeps the display's orientation, as on a phone.
 Letterboxed as on a tablet, apps such as YouTube gave up their landscape request.
 
+`LarksDroidScreen` follows two secure settings the host writes:
+`larksdroid_status_bar`, the height its display cutout gives the status bar, and
+`larksdroid_full_screen_apps`, the packages whose maximum aspect ratio
+`0012-larksdroid-full-screen-apps.patch` lifts. Both take effect at once.
+
 `LarksDroidCredential` gives Android user 0 a random 32-character password that
 nobody types. The lifecycle daemon keeps it beside the cell's storage on the
 host, readable by root alone, and gives it to system_server at each start
