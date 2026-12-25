@@ -26,7 +26,7 @@ struct dl_pw {
     enum pw_stream_state state;
     int error;
     bool drained;
-    uint64_t submitted, captured, presented, dropped, discontinuities;
+    uint64_t submitted, captured, presented, discontinuities;
     uint64_t latency_ns;
 };
 
@@ -38,15 +38,6 @@ struct dl_region { uint32_t slot, frames, offset; };
 static uint64_t time_pending(const struct pw_time *time) {
     int64_t queued = (int64_t)time->queued, buffered = (int64_t)time->buffered;
     return (uint64_t)(queued > 0 ? queued : 0) + (uint64_t)(buffered > 0 ? buffered : 0);
-}
-
-// Frames already past the stream, in the graph and the device. They are
-// played whatever Android does next. Delay is in graph ticks; without a
-// graph rate (paused) count them at the stream rate.
-static uint64_t time_delay_frames(const struct pw_time *time, uint32_t rate) {
-    if (time->delay <= 0) return 0;
-    if (!time->rate.denom) return (uint64_t)time->delay;
-    return (uint64_t)time->delay * time->rate.num * rate / time->rate.denom;
 }
 
 struct dl_position { uint64_t frames, monotonic_ns, latency_ns, discontinuities; };
@@ -124,7 +115,6 @@ static void remove_buffer(void *opaque, struct pw_buffer *buffer) {
         // finish safely; its invalidated credit is discarded on submit.
         if (!p->renegotiating) {
             p->renegotiating = true;
-            p->dropped = p->submitted - p->presented;
             p->discontinuities++;
         }
         if (p->playback_buffer == buffer) {
@@ -347,7 +337,6 @@ int dl_pw_submit(struct dl_pw *p, uint32_t slot, uint32_t frames) {
         if (!p->playback_borrowed || slot != p->playback_slot) result = -EPROTO;
         else if (p->playback_invalidated) {
             p->submitted += frames;
-            p->dropped += frames;
             p->playback_borrowed = p->playback_invalidated = false;
             pw_thread_loop_unlock(p->loop);
             return 0;
@@ -402,31 +391,14 @@ int dl_pw_control(struct dl_pw *p, uint64_t command) {
         p->capture_buffer = NULL;
         p->capture_left = 0;
     }
-    uint64_t dropped = 0;
-    if (!result && p->direction == 1 && (command == 3 || command == 5)) {
-        struct pw_time time = {0};
-        result = pw_stream_get_time_n(p->stream, &time, sizeof(time));
-        // PipeWire still fills the queue counters while paused, but reports
-        // -EIO until the graph is streaming. Flush/standby are valid here.
-        if (result == -EIO && p->state == PW_STREAM_STATE_PAUSED) result = 0;
-        if (!result) {
-            // Flush and standby discard what is still queued. Frames already
-            // in the graph and the device still play, so they stay countable
-            // as presented; dropping them would put Android's position behind
-            // the speaker for good, a little more at every pause.
-            dropped = time_pending(&time) + p->playback_filled;
-            uint64_t remaining = p->submitted - p->dropped - p->presented;
-            uint64_t in_device = time_delay_frames(&time, p->rate);
-            remaining = remaining > in_device ? remaining - in_device : 0;
-            if (dropped > remaining) dropped = remaining;
-        }
-        if (!result && p->playback_buffer) {
-            result = pw_stream_return_buffer(p->stream, p->playback_buffer);
-            if (result >= 0) {
-                p->playback_buffer = NULL;
-                p->playback_filled = p->playback_target = 0;
-                result = 0;
-            }
+    if (!result && (command == 3 || command == 5) && p->playback_buffer) {
+        // Flush and standby discard what is still queued. dl_pw_position()
+        // counts those frames as passed, as Android counts them as written.
+        result = pw_stream_return_buffer(p->stream, p->playback_buffer);
+        if (result >= 0) {
+            p->playback_buffer = NULL;
+            p->playback_filled = p->playback_target = 0;
+            result = 0;
         }
     }
     if (!result) switch (command) {
@@ -448,10 +420,7 @@ int dl_pw_control(struct dl_pw *p, uint64_t command) {
             break;
         default: result = -EINVAL;
     }
-    if (!result && (command == 3 || command == 5)) {
-        p->dropped += dropped;
-        p->discontinuities++;
-    }
+    if (!result && (command == 3 || command == 5)) p->discontinuities++;
     pw_thread_loop_unlock(p->loop);
     return result;
 }
@@ -477,8 +446,12 @@ int dl_pw_position(struct dl_pw *p, struct dl_position *out) {
             (uint64_t)time.delay * time.rate.num * 1000000000 / time.rate.denom : 0;
         uint64_t pending = time_pending(&time) + p->playback_filled
             + graph_delay_ns * p->rate / 1000000000;
-        uint64_t eligible = p->submitted - p->dropped;
-        uint64_t frames = p->direction == 1 ? (eligible > pending ? eligible - pending : 0) : p->captured;
+        // Android measures its delay as frames written minus this position,
+        // and never takes discarded frames off what it wrote. Leaving them
+        // out here put the position further behind the speaker at every
+        // standby, and players held their picture back to match.
+        uint64_t frames = p->direction == 1 ?
+            (p->submitted > pending ? p->submitted - pending : 0) : p->captured;
         if (frames < p->presented) frames = p->presented;
         p->presented = frames;
         p->latency_ns = (time_pending(&time) + p->playback_filled)

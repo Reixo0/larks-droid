@@ -935,3 +935,40 @@ fn pipewire_death_invalidates_the_stream_generation() {
     drop(playback);
     assert!(worker.join().unwrap().is_err());
 }
+
+// Android takes its sound delay as frames written minus this position. A
+// standby that left its discarded frames out of the position made that delay
+// grow a little each time, and video players held the picture back to match.
+#[test]
+fn position_does_not_fall_behind_across_standbys() {
+    let pipewire = PipeWire::with_quantum(2, 256);
+    let (mut playback, _worker) = pipewire.connect_with_frames(
+        &pipewire.directory.path().join("play.sock"),
+        Direction::Playback,
+        8192,
+    );
+    pipewire.link(&playback.node_name(), true);
+    let mut written = 0u64;
+    for cycle in 0..12 {
+        playback.control(START).unwrap();
+        for _ in 0..24 {
+            let region = playback.acquire(256).unwrap();
+            // SAFETY: the playback credit exclusively owns these stereo samples.
+            unsafe {
+                std::slice::from_raw_parts_mut(region.pointer, region.frames as usize * 4).fill(0);
+            }
+            playback.submit(region.frames).unwrap();
+            written += u64::from(region.frames);
+        }
+        let position = playback.position().unwrap();
+        let delay = position.latency_ns * 48_000 / 1_000_000_000;
+        let behind = written - position.frames;
+        assert!(
+            behind <= delay + 512,
+            "cycle {cycle}: {behind} frames behind with a delay of {delay}"
+        );
+        playback.control(PAUSE).unwrap();
+        playback.control(FLUSH).unwrap();
+        playback.control(STANDBY).unwrap();
+    }
+}
