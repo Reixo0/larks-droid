@@ -400,6 +400,12 @@ pub fn apply(payload: &Path, uid: u32, start_runtime: bool) -> Result<()> {
             &serde_json::json!({"release":id,"source":manifest.source_identity,"input_abi":manifest.input_abi,"readiness":if start_runtime {"catalog"} else {"not-started"},"autostart":false}),
         )?,
     )?;
+    // The release before this one stays, to go back to by hand.
+    if let Some(previous) = j.previous.as_deref().and_then(Path::file_name)
+        && previous != id.as_str()
+    {
+        prune(&base.join("releases"), &[id.as_ref(), previous]);
+    }
     if start_runtime {
         println!("LarksDroid updated and running. Automatic startup remains disabled.");
     } else {
@@ -408,6 +414,36 @@ pub fn apply(payload: &Path, uid: u32, start_runtime: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Removes the releases not in `keep`, and copies an interrupted update left.
+/// Each takes about 1.6 GB. Only folders with a build's name are touched, and
+/// one that cannot go never fails an update that is already active.
+fn prune(releases: &Path, keep: &[&std::ffi::OsStr]) {
+    let Ok(entries) = fs::read_dir(releases) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if keep.contains(&name.as_os_str())
+            || !name.to_str().is_some_and(is_release)
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        match fs::remove_dir_all(entry.path()) {
+            Ok(()) => eprintln!("Removed old release {}", name.display()),
+            Err(error) => eprintln!("Could not remove old release {}: {error}", name.display()),
+        }
+    }
+}
+/// A build's name is its time and process, `1798118124695970422-746516`.
+fn is_release(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.starts_with(".incoming-")
+        || name
+            .split_once('-')
+            .is_some_and(|(time, process)| number(time) && number(process))
 }
 
 fn refuse_package_installation() -> Result<()> {
@@ -467,6 +503,36 @@ mod tests {
         assert!(base.join("active").symlink_metadata().is_err());
         // Repeated recovery is safe after a crash halfway through the rollback.
         restore_files(&base, &j).unwrap();
+    }
+    #[test]
+    fn old_releases_go_and_everything_else_stays() {
+        let d = tempfile::tempdir().unwrap();
+        let releases = d.path().join("releases");
+        let outside = d.path().join("outside");
+        write(&outside.join("file"), b"kept").unwrap();
+        for name in [
+            "10-1",
+            "20-2",
+            "30-3",
+            "40-4",
+            ".incoming-abc",
+            "mine",
+            "5-x",
+        ] {
+            write(&releases.join(name).join("usr/file"), b"x").unwrap();
+        }
+        write(&releases.join("50-5"), b"a file").unwrap();
+        std::os::unix::fs::symlink(&outside, releases.join("60-6")).unwrap();
+        std::os::unix::fs::symlink(&outside, releases.join("10-1/link")).unwrap();
+        prune(&releases, &["40-4".as_ref(), "20-2".as_ref()]);
+        let mut left: Vec<_> = fs::read_dir(&releases)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["20-2", "40-4", "5-x", "50-5", "60-6", "mine"]);
+        assert_eq!(fs::read(outside.join("file")).unwrap(), b"kept");
+        prune(&d.path().join("missing"), &[]);
     }
     #[test]
     fn failed_update_switches_complete_previous_release_back() {
