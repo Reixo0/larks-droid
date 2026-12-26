@@ -40,7 +40,7 @@ scans are never lifecycle authority.
 | `/proc` | private procfs | nosuid, nodev, noexec, hide host processes |
 | `/sys` | minimal read-only projection/synthetic tree | read-only, nosuid, nodev, noexec |
 | `/dev` | private tmpfs | nosuid, strict modes |
-| `/dev/input` | empty private tmpfs; host owns physical input | read-only, nosuid, nodev, noexec |
+| `/dev/input` | game controllers the host offers, nothing else | read-only, nosuid, noexec |
 | `/dev/pts` | private devpts | nosuid, noexec, newinstance |
 | `/dev/binderfs` | private binderfs | three named devices only |
 
@@ -48,6 +48,12 @@ Host hotplug uevents can reach Android even with synthetic sysfs. The sealed
 `/dev/input` mount prevents ueventd from recreating physical keyboard/mouse nodes
 that would bypass Wayland focus and duplicate forwarded input. The synthetic
 Host Keyboard and targeted input protocol do not use evdev nodes.
+
+Game controllers are the exception: games look for the device itself, its axes
+and its motors. The supervisor watches the host's `/dev/input` and puts the nodes
+of joysticks and gamepads into a folder of its own, of which Android has a
+read-only view. A controller another program keeps to itself is left out: that
+program stands in for it with one of its own.
 
 The LarksDroid system-server policy is a paired file override:
 `/system/framework/services.jar` supplies the Java `WindowManagerPolicy` adapter,

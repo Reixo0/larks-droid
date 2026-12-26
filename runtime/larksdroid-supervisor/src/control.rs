@@ -59,6 +59,8 @@ mod fprintd_relay;
 #[path = "credential_prompt.rs"]
 mod credential_prompt;
 
+#[path = "controllers.rs"]
+mod controllers;
 #[path = "ui_mode.rs"]
 mod ui_mode;
 #[path = "zone_watch.rs"]
@@ -519,6 +521,8 @@ struct ActiveCell {
     _host_lock: Option<host_lock::Watch>,
     /// Keeps Android's time zone the host's.
     _zone: Option<zone_watch::ZoneWatch>,
+    /// Keeps Android's game controllers the host's.
+    _controllers: Option<controllers::ControllerWatch>,
     _fprintd_relay: Option<host_lock::Watch>,
     /// Answers Android's credential prompts with the host's screen lock.
     _credential_prompts: Option<host_lock::Watch>,
@@ -691,6 +695,7 @@ impl Daemon {
             _media: media_scan::start(&spec, spec_path, &self.config.supervisor),
             _host_lock: host_lock::start(&spec),
             _zone: zone_watch::start(&spec),
+            _controllers: controllers::start(&spec),
             _fprintd_relay: fprintd_relay::start(&spec),
             _credential_prompts: credential_prompt::start(&spec),
         });

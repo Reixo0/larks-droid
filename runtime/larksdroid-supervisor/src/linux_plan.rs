@@ -323,7 +323,7 @@ pub struct PlanInvariants {
     pub auxiliary_graphics_devices: Vec<PathBuf>,
     /// Always false by construction.
     pub drm_card_nodes: bool,
-    /// Always false by construction.
+    /// Keyboards, mice and touchscreens; always false by construction.
     pub physical_input_nodes: bool,
     /// Always true by construction.
     pub private_binderfs: bool,
@@ -684,11 +684,14 @@ fn private_filesystem_mounts(spec: &CellSpec) -> Vec<LinuxOperation> {
             true,
         ),
         mount(
-            MountKind::Tmpfs,
-            None,
+            MountKind::DirectoryBind,
+            Some(
+                spec.runtime_dir
+                    .join(crate::development::CONTROLLERS_OFFERED),
+            ),
             Path::new("/dev/input"),
             true,
-            true,
+            false,
             true,
             true,
         ),
@@ -980,8 +983,8 @@ mod tests {
                 .flat_map(|step| &step.operations)
                 .any(|op| {
                     matches!(op, LinuxOperation::Mount {
-                kind: MountKind::Tmpfs, source: None, target,
-                read_only: true, nodev: true, nosuid: true, noexec: true,
+                kind: MountKind::DirectoryBind, source: Some(_), target,
+                read_only: true, nodev: false, nosuid: true, noexec: true,
             } if target == Path::new("/dev/input"))
                 })
         );

@@ -725,6 +725,7 @@ fn cleanup_runtime_directory(spec: &CellSpec) -> Result<(), DevelopmentError> {
             Err(source) => return Err(io_error(context, source)),
         }
     }
+    cleanup_controllers(&spec.runtime_dir)?;
     let cgroup_policy = spec.runtime_dir.join("cgroup-policy");
     if cgroup_policy.exists() {
         for entry in
@@ -1043,6 +1044,7 @@ fn prepare_host_directories(spec: &CellSpec) -> Result<(), DevelopmentError> {
             .map_err(|source| io_error(context, source))?;
     }
     set_mode(&spec.runtime_dir, 0o700)?;
+    prepare_controllers(&spec.runtime_dir)?;
     let data = fs::metadata(&spec.data_dir)
         .map_err(|source| io_error("stat Android storage parent", source))?;
     if !data.is_dir() {
@@ -1844,26 +1846,65 @@ fn loop_device_minor(index: u32, max_part: u32) -> Result<u32, DevelopmentError>
         })
 }
 
+/// Below the runtime directory: a small file system that the host writes and
+/// Android has a part of, read-only, as `/dev/input`.
+const CONTROLLERS: &str = "controllers";
+/// Where a controller's node is made, out of Android's sight.
+pub(crate) const CONTROLLERS_MAKING: &str = "controllers/making";
+/// The part Android has.
+pub(crate) const CONTROLLERS_OFFERED: &str = "controllers/offered";
+
+fn prepare_controllers(runtime: &Path) -> Result<(), DevelopmentError> {
+    let create = |directory: &str| {
+        fs::create_dir(runtime.join(directory))
+            .map_err(|source| io_error("create controller directory", source))
+    };
+    create(CONTROLLERS)?;
+    mount_tmpfs(
+        &runtime.join(CONTROLLERS),
+        "mode=0755,nosuid,noexec,size=64k,nr_inodes=128",
+    )?;
+    create(CONTROLLERS_MAKING)?;
+    create(CONTROLLERS_OFFERED)?;
+    set_mode(&runtime.join(CONTROLLERS_OFFERED), 0o755)
+}
+
+fn cleanup_controllers(runtime: &Path) -> Result<(), DevelopmentError> {
+    let directory = runtime.join(CONTROLLERS);
+    let path = c_string(directory.as_os_str().as_bytes())?;
+    // SAFETY: the path is NUL terminated and outlives the call.
+    if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
+        let source = io::Error::last_os_error();
+        // It is not there, or nothing was mounted on it yet.
+        if !matches!(source.raw_os_error(), Some(libc::ENOENT | libc::EINVAL)) {
+            return Err(io_error("unmount controller directory", source));
+        }
+    }
+    match fs::remove_dir(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error("remove controller directory", source)),
+    }
+}
+
 // Uevent multicast reaches the cell even though its sysfs is synthetic.
 // Without a sealed input directory, ueventd recreates Bluetooth/USB evdev
 // nodes on hotplug and InputReader bypasses host focus (and doubles forwarded
-// keys). All physical input belongs to the host compositor; the synthetic
-// Host Keyboard and targeted injection need no device node here.
-fn mount_private_input(dev: &Path) -> Result<(), DevelopmentError> {
+// keys). Touches and keys belong to the host compositor and need no device
+// node here; only the host puts nodes there, those of game controllers.
+fn mount_private_input(runtime: &Path, dev: &Path) -> Result<(), DevelopmentError> {
     let input = dev.join("input");
     fs::create_dir_all(&input)
         .map_err(|source| io_error("create sealed Android input directory", source))?;
-    mount_tmpfs(
-        &input,
-        "ro,mode=0755,nosuid,nodev,noexec,size=4k,nr_inodes=1",
-    )
+    bind_mount(&runtime.join(CONTROLLERS_OFFERED), &input, false)?;
+    remount(&input, "bind,ro,nosuid,noexec")
 }
 
 #[allow(clippy::too_many_lines)]
 fn create_private_dev(spec: &CellSpec, root: &Path) -> Result<(), DevelopmentError> {
     let dev = root.join("dev");
     mount_tmpfs(&dev, "mode=0755,nosuid")?;
-    mount_private_input(&dev)?;
+    mount_private_input(&spec.runtime_dir, &dev)?;
     for directory in ["pts", "binderfs", "block", "dri", "socket/larksdroid"] {
         fs::create_dir_all(dev.join(directory))
             .map_err(|source| io_error("create private device directory", source))?;
@@ -2583,7 +2624,11 @@ mod tests {
             return;
         }
         let dev = tempfile::tempdir().unwrap();
-        mount_private_input(dev.path()).unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        // Nothing to clean up is fine too.
+        cleanup_controllers(runtime.path()).unwrap();
+        prepare_controllers(runtime.path()).unwrap();
+        mount_private_input(runtime.path(), dev.path()).unwrap();
         let input = dev.path().join("input");
         assert_eq!(fs::read_dir(&input).unwrap().count(), 0);
         let node =
@@ -2601,6 +2646,13 @@ mod tests {
                 .raw_os_error(),
             Some(libc::EROFS)
         );
+        // What the host offers is there at once.
+        let offered = runtime.path().join(CONTROLLERS_OFFERED).join("event7");
+        fs::write(&offered, b"").unwrap();
+        assert!(input.join("event7").exists());
+        assert!(fs::remove_file(input.join("event7")).is_err());
+        fs::remove_file(offered).unwrap();
+        assert!(!input.join("event7").exists());
         fs::write(dev.path().join("other-device-state"), b"unchanged").unwrap();
         assert!(
             std::process::Command::new("umount")
