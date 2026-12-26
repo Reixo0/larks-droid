@@ -33,18 +33,20 @@ impl Text {
     }
 }
 
-fn settings_path() -> Option<PathBuf> {
+fn settings_path(file: &str) -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|config| config.join("larks/settings.json"))
+        .map(|config| config.join("larks").join(file))
 }
 
 /// Something in Larks's settings that Android is given.
 pub trait Followed: Clone + PartialEq + Send + 'static {
     /// What the log calls it.
     const NAME: &'static str;
+    /// The file of Larks's that it is in.
+    const FILE: &'static str = "settings.json";
 
     /// Its value in the settings; None leaves Android's alone.
     fn of(document: &Value) -> Option<Self>;
@@ -75,7 +77,7 @@ pub fn follow(socket: PathBuf) {
 
 /// Follows the settings on a thread of its own for the life of the process.
 pub fn follow_setting<T: Followed>(socket: PathBuf) {
-    let Some(path) = settings_path() else {
+    let Some(path) = settings_path(T::FILE) else {
         return;
     };
     let spawned = thread::Builder::new()

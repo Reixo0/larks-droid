@@ -39,6 +39,7 @@ public final class LarksDroidFrameworkControl {
         configure();
         LarksDroidCredential.register(service.mContext);
         LarksDroidScreen.follow(service);
+        LarksDroidGameLimits.follow(service);
         BroadcastReceiver changes = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) { LarksDroidFrameworkNative.catalogChanged(); }
         };
@@ -144,6 +145,7 @@ public final class LarksDroidFrameworkControl {
                 // Explicit resolution launches retain the old launcher's -S behavior.
                 // Ordinary reopens keep Android's task and activity reuse semantics.
                 if (bounds != null) ActivityManager.getService().forceStopPackage(owner, 0);
+                else LarksDroidGameLimits.beforeLaunch(service, owner);
                 return backend.launch(owner, component, 0, bounds);
             }
             case 2: {

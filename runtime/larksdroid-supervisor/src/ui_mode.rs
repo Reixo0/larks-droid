@@ -3,7 +3,7 @@
 
 use std::process::Stdio;
 
-use super::{ControlError, diagnostics};
+use super::{ControlError, GameLimit, diagnostics};
 
 pub(super) fn set_night(pid: u32, night: bool) -> Result<(), ControlError> {
     let value = if night { "yes" } else { "no" };
@@ -87,17 +87,49 @@ pub(super) fn set_screen(
         ("larksdroid_status_bar", heights.as_str()),
         ("larksdroid_full_screen_apps", apps.as_str()),
     ] {
-        // `settings put` takes no empty value.
-        if value.is_empty() {
-            settings(pid, &["delete", "secure", key])?;
-            continue;
-        }
-        put(pid, "secure", key, value)?;
-        if settings(pid, &["get", "secure", key])?.trim() != value {
-            return Err(ControlError::Invalid(format!("Android did not keep {key}")));
-        }
+        keep(pid, key, value)?;
     }
     Ok(())
+}
+
+/// Puts `value` in Android's secure settings and sees that it is there.
+fn keep(pid: u32, key: &str, value: &str) -> Result<(), ControlError> {
+    // `settings put` takes no empty value.
+    if value.is_empty() {
+        return settings(pid, &["delete", "secure", key]).map(drop);
+    }
+    put(pid, "secure", key, value)?;
+    if settings(pid, &["get", "secure", key])?.trim() != value {
+        return Err(ControlError::Invalid(format!("Android did not keep {key}")));
+    }
+    Ok(())
+}
+
+/// Below 30 % Android's own game mode does not go either.
+const RESOLUTIONS: std::ops::RangeInclusive<u32> = 30..=100;
+const FRAME_RATES: std::ops::RangeInclusive<u32> = 10..=240;
+
+/// Tells Android which apps are held to a resolution or a frame rate.
+/// LarksDroidGameLimits follows it.
+pub(super) fn set_game_limits(pid: u32, limits: &[GameLimit]) -> Result<(), ControlError> {
+    keep(pid, "larksdroid_game_limits", &game_limits(limits)?)
+}
+
+fn game_limits(limits: &[GameLimit]) -> Result<String, ControlError> {
+    let mut entries = Vec::with_capacity(limits.len());
+    for GameLimit { package, percent, fps } in limits {
+        if !RESOLUTIONS.contains(percent) || (*fps != 0 && !FRAME_RATES.contains(fps)) {
+            return Err(ControlError::Invalid(format!(
+                "{package} cannot be held to {percent} % and {fps} fps"
+            )));
+        }
+        entries.push(format!("{package}:{percent}:{fps}"));
+    }
+    let value = entries.join(",");
+    if value.len() > MAX_FULL_SCREEN_BYTES {
+        return Err(ControlError::Invalid("too many game limits".into()));
+    }
+    Ok(value)
 }
 
 fn status_heights(status_bar: [u32; 2]) -> Result<String, ControlError> {
@@ -155,7 +187,7 @@ fn check_result(output: &str, value: &str) -> Result<(), ControlError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_result, font_scale, same_number, status_heights};
+    use super::{GameLimit, check_result, font_scale, game_limits, same_number, status_heights};
 
     #[test]
     fn a_font_size_is_androids_scale() {
@@ -171,6 +203,16 @@ mod tests {
         assert_eq!(status_heights([277, 480]).unwrap(), "27.7,48.0");
         assert!(status_heights([0, 280]).is_err());
         assert!(status_heights([280, 961]).is_err());
+    }
+
+    #[test]
+    fn game_limits_are_one_line_within_what_android_takes() {
+        let limit = |percent, fps| GameLimit { package: "a.b".into(), percent, fps };
+        assert_eq!(game_limits(&[]).unwrap(), "");
+        assert_eq!(game_limits(&[limit(70, 0), limit(100, 60)]).unwrap(), "a.b:70:0,a.b:100:60");
+        for wrong in [limit(29, 0), limit(101, 0), limit(50, 5), limit(50, 1000)] {
+            assert!(game_limits(&[wrong]).is_err());
+        }
     }
 
     #[test]

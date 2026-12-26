@@ -93,6 +93,17 @@ const ANDROID_PER_USER_UID_RANGE: u32 = 100_000;
 /// Paired direct framework launch/catalog transport.
 pub const FRAMEWORK_CONTROL_ABI: &str = framework_wire::BUILD_ABI;
 
+/// What one app is held to while it draws.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct GameLimit {
+    /// Android package name.
+    pub package: String,
+    /// Width and height in percent of the screen's; 100 is no limit.
+    pub percent: u32,
+    /// Frames each second; 0 is no limit.
+    pub fps: u32,
+}
+
 /// One control request. The externally tagged encoding is stable and easy to
 /// inspect in traces without a bespoke binary parser.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -264,6 +275,12 @@ pub enum ControlRequest {
         status_bar: [u32; 2],
         /// Their package names.
         full_screen: Vec<String>,
+    },
+    /// Replace the resolutions and frame rates that games are held to. The
+    /// frame rate changes at once, the resolution when the app next starts.
+    SetGameLimits {
+        /// Every app that has any.
+        limits: Vec<GameLimit>,
     },
     /// Read the OpenGL driver games start with.
     GamesDriver,
@@ -646,6 +663,7 @@ impl Daemon {
             ControlRequest::SetScreen { status_bar, full_screen } => {
                 self.set_screen(peer_uid, status_bar, &full_screen)
             }
+            ControlRequest::SetGameLimits { limits } => self.set_game_limits(peer_uid, &limits),
             ControlRequest::GamesDriver => self.games_driver(peer_uid),
             ControlRequest::SetGamesDriver { driver } => self.set_games_driver(peer_uid, driver),
             ControlRequest::Stats => self.stats(peer_uid),
@@ -1340,6 +1358,19 @@ impl Daemon {
         let active = self.require_active_cell(peer_uid, None)?;
         ui_mode::set_screen(active.ready_init(&self.progress)?, status_bar, full_screen)?;
         Ok(self.success("Android screen updated"))
+    }
+
+    fn set_game_limits(
+        &self,
+        peer_uid: u32,
+        limits: &[GameLimit],
+    ) -> Result<ControlResponse, ControlError> {
+        for limit in limits {
+            validate_package(&limit.package)?;
+        }
+        let active = self.require_active_cell(peer_uid, None)?;
+        ui_mode::set_game_limits(active.ready_init(&self.progress)?, limits)?;
+        Ok(self.success("Android game limits updated"))
     }
 
     fn games_driver(&self, peer_uid: u32) -> Result<ControlResponse, ControlError> {
