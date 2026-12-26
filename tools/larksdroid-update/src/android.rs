@@ -503,6 +503,10 @@ const PATCHES: &[(&str, &str)] = &[
         "frameworks/base",
         "android/framework/0012-larksdroid-full-screen-apps.patch",
     ),
+    (
+        "frameworks/base",
+        "android/framework/0013-larksdroid-unseen-alerts.patch",
+    ),
 ];
 #[derive(Serialize, Deserialize)]
 struct Original {

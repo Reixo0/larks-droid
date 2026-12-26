@@ -121,6 +121,10 @@ Letterboxed as on a tablet, apps such as YouTube gave up their landscape request
 `larksdroid_full_screen_apps`, the packages whose maximum aspect ratio
 `0012-larksdroid-full-screen-apps.patch` lifts. Both take effect at once.
 
+The host shows the windows of tasks, so an alert the system or an app puts over
+them is never seen. `0013-larksdroid-unseen-alerts.patch` keeps the focus from
+such windows, and says with a toast that an app keeps crashing.
+
 `LarksDroidCredential` gives Android user 0 a random 32-character password that
 nobody types. The lifecycle daemon keeps it beside the cell's storage on the
 host, readable by root alone, and gives it to system_server at each start
