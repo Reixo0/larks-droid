@@ -267,6 +267,16 @@ pub enum ControlRequest {
         /// Bold text when true.
         bold: bool,
     },
+    /// Give Android the host's Accessibility settings that were picked.
+    SetAccessibility {
+        /// How long a hold takes, in milliseconds, 100 to 3000.
+        hold: Option<u32>,
+        /// How long a message that asks for something stays at least, in
+        /// milliseconds, up to two minutes; 0 leaves it to each app.
+        action: Option<u32>,
+        /// Whether anything moves.
+        animations: Option<bool>,
+    },
     /// Tell Android how tall the host's status bar is and which apps fill the
     /// screen whatever aspect ratio they allow.
     SetScreen {
@@ -660,6 +670,9 @@ impl Daemon {
                 self.set_monet_palette(peer_uid, &palette)
             }
             ControlRequest::SetText { size, bold } => self.set_text(peer_uid, size, bold),
+            ControlRequest::SetAccessibility { hold, action, animations } => {
+                self.set_accessibility(peer_uid, hold, action, animations)
+            }
             ControlRequest::SetScreen { status_bar, full_screen } => {
                 self.set_screen(peer_uid, status_bar, &full_screen)
             }
@@ -1344,6 +1357,18 @@ impl Daemon {
         let active = self.require_active_cell(peer_uid, None)?;
         ui_mode::set_text(active.ready_init(&self.progress)?, size, bold)?;
         Ok(self.success("Android text size updated"))
+    }
+
+    fn set_accessibility(
+        &self,
+        peer_uid: u32,
+        hold: Option<u32>,
+        action: Option<u32>,
+        animations: Option<bool>,
+    ) -> Result<ControlResponse, ControlError> {
+        let active = self.require_active_cell(peer_uid, None)?;
+        ui_mode::set_accessibility(active.ready_init(&self.progress)?, hold, action, animations)?;
+        Ok(self.success("Android accessibility updated"))
     }
 
     fn set_screen(

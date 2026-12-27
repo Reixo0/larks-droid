@@ -13,6 +13,7 @@ use clap::Parser;
 use larksdroid_applications::{CatalogPaths, ControlCatalog, reconcile, remove_managed};
 use larksdroid_supervisor::control::DEFAULT_CONTROL_SOCKET;
 
+mod accessibility;
 mod games;
 mod screen;
 mod text;
@@ -65,6 +66,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     theme::follow(cli.socket.clone());
     text::follow(cli.socket.clone());
+    accessibility::follow(cli.socket.clone());
     screen::follow(cli.socket.clone());
     games::follow(cli.socket.clone());
     loop {

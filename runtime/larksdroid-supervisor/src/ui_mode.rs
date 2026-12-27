@@ -66,6 +66,61 @@ pub(super) fn set_text(pid: u32, size: u32, bold: bool) -> Result<(), ControlErr
     Ok(())
 }
 
+/// Milliseconds a hold may take, and a message may be kept.
+const HOLDS: std::ops::RangeInclusive<u32> = 100..=3000;
+const ACTIONS: std::ops::RangeInclusive<u32> = 0..=120_000;
+
+/// Android's own keys for the Accessibility settings that were picked.
+fn accessibility_keys(
+    hold: Option<u32>,
+    action: Option<u32>,
+    animations: Option<bool>,
+) -> Result<Vec<(&'static str, &'static str, String)>, ControlError> {
+    if hold.is_some_and(|hold| !HOLDS.contains(&hold))
+        || action.is_some_and(|action| !ACTIONS.contains(&action))
+    {
+        return Err(ControlError::Invalid("accessibility time out of range".into()));
+    }
+    let mut keys = Vec::new();
+    if let Some(hold) = hold {
+        keys.push(("secure", "long_press_timeout", hold.to_string()));
+    }
+    if let Some(action) = action {
+        for key in [
+            "accessibility_interactive_ui_timeout_ms",
+            "accessibility_non_interactive_ui_timeout_ms",
+        ] {
+            keys.push(("secure", key, action.to_string()));
+        }
+    }
+    if let Some(animations) = animations {
+        for key in [
+            "window_animation_scale",
+            "transition_animation_scale",
+            "animator_duration_scale",
+        ] {
+            keys.push(("global", key, u8::from(animations).to_string()));
+        }
+    }
+    Ok(keys)
+}
+
+pub(super) fn set_accessibility(
+    pid: u32,
+    hold: Option<u32>,
+    action: Option<u32>,
+    animations: Option<bool>,
+) -> Result<(), ControlError> {
+    for (table, key, value) in accessibility_keys(hold, action, animations)? {
+        put(pid, table, key, &value)?;
+        let kept = settings(pid, &["get", table, key])?;
+        if !same_number(&kept, &value) {
+            return Err(ControlError::Invalid(format!("Android did not keep {key}")));
+        }
+    }
+    Ok(())
+}
+
 /// The heights a status bar may have, in tenths of a dp.
 const STATUS_BARS: std::ops::RangeInclusive<u32> = 1..=960;
 /// Room for a few hundred packages.
@@ -187,7 +242,10 @@ fn check_result(output: &str, value: &str) -> Result<(), ControlError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GameLimit, check_result, font_scale, game_limits, same_number, status_heights};
+    use super::{
+        GameLimit, accessibility_keys, check_result, font_scale, game_limits, same_number,
+        status_heights,
+    };
 
     #[test]
     fn a_font_size_is_androids_scale() {
@@ -196,6 +254,17 @@ mod tests {
         assert!(font_scale(20).is_err());
         assert!(same_number("1.3\n", "1.30"));
         assert!(!same_number("null\n", "1.00"));
+    }
+
+    #[test]
+    fn accessibility_gives_only_what_was_picked() {
+        assert!(accessibility_keys(None, None, None).unwrap().is_empty());
+        let keys = accessibility_keys(Some(1000), None, Some(false)).unwrap();
+        assert_eq!(keys.len(), 4);
+        assert_eq!(keys[0], ("secure", "long_press_timeout", "1000".to_owned()));
+        assert!(keys[1..].iter().all(|(table, _, value)| *table == "global" && value == "0"));
+        assert!(accessibility_keys(Some(5), None, None).is_err());
+        assert!(accessibility_keys(None, Some(999_999), None).is_err());
     }
 
     #[test]
