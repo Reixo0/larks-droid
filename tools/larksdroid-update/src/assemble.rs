@@ -17,6 +17,7 @@ pub const HOST_PACKAGES: &[&str] = &[
     "larksdroid-devices",
     "larksdroid-doctor",
     "larksdroid-update",
+    "larksdroid-gapps",
     "larksdroid-package-support",
 ];
 pub const HOST_BINARIES: &[&str] = &[
@@ -32,6 +33,7 @@ pub const HOST_BINARIES: &[&str] = &[
     "larksdroid-devices",
     "larksdroid-doctor",
     "larksdroid-update",
+    "larksdroid-gapps",
 ];
 fn json(path: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)

@@ -49,10 +49,12 @@ enum Action {
         /// New output directory, published only after all image checks pass.
         #[arg(long)]
         output: PathBuf,
-        #[arg(long, default_value = "aapt2")]
-        aapt2: PathBuf,
-        #[arg(long, default_value = "apksigner")]
-        apksigner: PathBuf,
+        /// Android's aapt2 and apksigner: only archives missing from known.json
+        /// need them. Both are looked up in PATH when left out.
+        #[arg(long, requires = "apksigner")]
+        aapt2: Option<PathBuf>,
+        #[arg(long, requires = "aapt2")]
+        apksigner: Option<PathBuf>,
         /// Native Play Services APK, verified against the archive's signing certificate.
         #[arg(long)]
         play_services_apk: Option<PathBuf>,
@@ -62,6 +64,14 @@ enum Action {
         /// Include Google Contacts and Calendar sync adapters.
         #[arg(long)]
         sync_adapters: bool,
+    },
+    /// Check an archive with Android's tools and print its entry for known.json.
+    Describe {
+        archive: PathBuf,
+        #[arg(long, default_value = "aapt2")]
+        aapt2: PathBuf,
+        #[arg(long, default_value = "apksigner")]
+        apksigner: PathBuf,
     },
     /// Internal rootless EROFS assembly worker.
     #[command(hide = true)]
@@ -138,18 +148,50 @@ fn execute() -> Result<()> {
             play_store_apk,
             sync_adapters,
         } => {
+            let tools = aapt2
+                .as_deref()
+                .zip(apksigner.as_deref())
+                .map(|(aapt2, apksigner)| import::Tools { aapt2, apksigner });
             build(
                 &archive,
                 &sha256,
                 &base,
                 system_ext.as_deref(),
                 &output,
-                &aapt2,
-                &apksigner,
+                tools.as_ref(),
                 play_services_apk.as_deref(),
                 play_store_apk.as_deref(),
                 sync_adapters,
             )?;
+        }
+        Action::Describe {
+            archive,
+            aapt2,
+            apksigner,
+        } => {
+            let work = tempfile::tempdir()?;
+            let imported = import::prepare(
+                &archive,
+                &FileDigest::read(&archive)?.sha256,
+                work.path(),
+                Some(&import::Tools {
+                    aapt2: &aapt2,
+                    apksigner: &apksigner,
+                }),
+                false,
+                Architecture::Aarch64,
+                None,
+                None,
+            )?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&import::Known {
+                    version: imported.version,
+                    archive: imported.archive,
+                    apks: imported.apks,
+                    requested: imported.requested,
+                })?
+            );
         }
         Action::DeriveErofs {
             source,
@@ -193,8 +235,7 @@ fn build(
     base: &Path,
     system_ext: Option<&Path>,
     output: &Path,
-    aapt2: &Path,
-    apksigner: &Path,
+    tools: Option<&import::Tools>,
     play_services_apk: Option<&Path>,
     play_store_apk: Option<&Path>,
     sync_adapters: bool,
@@ -268,8 +309,7 @@ fn build(
         archive,
         sha256,
         work.path(),
-        aapt2,
-        apksigner,
+        tools,
         sync_adapters,
         architecture,
         play_services_apk,

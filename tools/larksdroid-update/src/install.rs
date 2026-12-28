@@ -24,6 +24,7 @@ const ALIASES: &[(&str, &str)] = &[
         "usr/bin/larksdroid-applications",
     ),
     ("/usr/bin/larksdroid-update", "usr/bin/larksdroid-update"),
+    ("/usr/bin/larksdroid-gapps", "usr/bin/larksdroid-gapps"),
     ("/usr/bin/larksdroid-doctor", "usr/bin/larksdroid-doctor"),
     ("/usr/lib/larksdroid/current", "usr/lib/larksdroid/runtime"),
     (

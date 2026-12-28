@@ -3,6 +3,7 @@ use larksdroid_contracts::{
     Architecture,
     gapps::{Apk, CORE_APPS, FileDigest, SDK, SYNC_APPS},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -20,6 +21,47 @@ pub struct Imported {
     pub license: Vec<u8>,
     pub excluded: Vec<String>,
     pub native_apk_sources: BTreeMap<String, FileDigest>,
+    /// Permissions each selected APK of the archive asks for.
+    pub requested: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Android's own tools, which a phone does not have.
+pub struct Tools<'a> {
+    pub aapt2: &'a Path,
+    pub apksigner: &'a Path,
+}
+
+/// What Android's tools said about one archive's APKs when it was added to
+/// `known.json` (`larksdroid-gapps describe`). The archive's checksum and each
+/// APK's stand for it, so that archive needs no Android tools again.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub version: String,
+    pub archive: FileDigest,
+    pub apks: Vec<Apk>,
+    pub requested: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn known(archive: &FileDigest) -> Result<Option<Known>> {
+    let known: Vec<Known> = serde_json::from_str(include_str!("known.json"))?;
+    Ok(known.into_iter().find(|known| known.archive == *archive))
+}
+
+fn recorded_apk(known: &Known, path: &Path, package: &str) -> Result<(Apk, BTreeSet<String>)> {
+    let apk = known
+        .apks
+        .iter()
+        .find(|apk| apk.package == package)
+        .ok_or("known archive lacks an APK")?;
+    let requested = known
+        .requested
+        .get(package)
+        .ok_or("known archive lacks permissions")?;
+    if FileDigest::read(path)? != apk.digest {
+        return Err(format!("{package} differs from the known archive's").into());
+    }
+    Ok((apk.clone(), requested.clone()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -27,8 +69,7 @@ pub fn prepare(
     archive_path: &Path,
     expected: &str,
     work: &Path,
-    aapt2: &Path,
-    apksigner: &Path,
+    tools: Option<&Tools>,
     sync: bool,
     target_architecture: Architecture,
     play_services_apk: Option<&Path>,
@@ -44,6 +85,15 @@ pub fn prepare(
     {
         return Err("LiteGapps archive checksum or size does not match the supplied input".into());
     }
+    let recorded = if tools.is_none() {
+        known(&digest)?
+    } else {
+        None
+    };
+    let Tools { aapt2, apksigner } = *tools.unwrap_or(&Tools {
+        aapt2: Path::new("aapt2"),
+        apksigner: Path::new("apksigner"),
+    });
     // Work exclusively on a private copy, verified after copying as well.
     let archive = work.join("source.zip");
     fs::copy(archive_path, &archive)?;
@@ -118,8 +168,10 @@ pub fn prepare(
         }
         let destination = tree.join(path);
         archive::copy_member(&payload, &member, &destination, archive::MAX_ARCHIVE)?;
-        let (original, original_requested) =
-            inspect_apk(&destination, package, path, architecture, aapt2, apksigner)?;
+        let (original, original_requested) = match &recorded {
+            Some(known) => recorded_apk(known, &destination, package)?,
+            None => inspect_apk(&destination, package, path, architecture, aapt2, apksigner)?,
+        };
         let replacement = match package {
             "com.google.android.gms" => play_services_apk,
             "com.android.vending" => play_store_apk,
@@ -250,6 +302,10 @@ pub fn prepare(
         license,
         excluded,
         native_apk_sources,
+        requested: packages
+            .into_iter()
+            .map(|(package, (_, requested))| (package, requested))
+            .collect(),
     })
 }
 
@@ -385,6 +441,33 @@ fn inspect_apk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn known_archives_are_complete_and_match_only_their_own_files() {
+        let list: Vec<Known> = serde_json::from_str(include_str!("known.json")).unwrap();
+        assert!(!list.is_empty());
+        for entry in &list {
+            assert!(entry.archive.is_valid());
+            for (package, path) in CORE_APPS {
+                let apk = entry.apks.iter().find(|a| a.package == package).unwrap();
+                assert_eq!(apk.path, path);
+                assert!(apk.digest.is_valid() && !apk.signer_sha256.is_empty());
+                assert!(
+                    apk.signer_sha256
+                        .iter()
+                        .all(|s| larksdroid_contracts::gapps::is_sha256(s))
+                );
+                assert!(entry.requested.contains_key(package));
+            }
+            assert!(known(&entry.archive).unwrap().is_some());
+        }
+        let mut other = list[0].archive.clone();
+        other.size += 1;
+        assert!(known(&other).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let apk = dir.path().join("a.apk");
+        fs::write(&apk, b"not the archive's").unwrap();
+        assert!(recorded_apk(&list[0], &apk, CORE_APPS[0].0).is_err());
+    }
     #[test]
     fn replacements_require_same_package_and_verified_signing_ancestry() {
         let mut original = Apk {

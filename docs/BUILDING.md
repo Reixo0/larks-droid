@@ -706,6 +706,16 @@ copies and does not mount images, install software or start services.
 EROFS assembly runs extraction and rebuilding in one fakeroot session to retain
 Android ownership and security attributes without administrator access.
 
+On the NX809J all of this is one command, `sudo nx809j-gapps install`: it
+downloads the archive below, builds the add-on on the phone and starts Android
+over on empty storage. `sudo nx809j-gapps remove` takes them out again.
+
+Archives listed in `tools/larksdroid-gapps/src/known.json` need neither `aapt2`
+nor `apksigner`: their APKs were checked with those once, and their checksums
+stand for the result. Leave both options out for them. To add an archive, append
+the output of `larksdroid-gapps describe ARCHIVE --aapt2 … --apksigner …`, and
+put its address and SHA-256 into `nx809j-gapps`.
+
 Inspect the selected archive, then pass its reviewed SHA-256 to the builder:
 
 ```console

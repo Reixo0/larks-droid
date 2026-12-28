@@ -966,6 +966,7 @@ dependencies = [
  "clap",
  "larksdroid-contracts",
  "quick-xml",
+ "serde",
  "serde_json",
  "tempfile",
 ]

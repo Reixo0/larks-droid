@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 clap.workspace = true
 larksdroid-contracts = { path = "../../runtime/larksdroid-contracts" }
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 quick-xml = "0.39.4"
