@@ -73,6 +73,12 @@ public final class ThemeBridge {
                 count++;
             }
             if (count == 0) return;
+            // The host's icon shape, where Android's own is not the one chosen.
+            String mask = json.optString("icon_mask");
+            if (!mask.isEmpty()) {
+                builder.setResourceValue(
+                        "android:string/config_icon_mask", TypedValue.TYPE_STRING, mask, null);
+            }
             FabricatedOverlay overlay = builder.build();
             OverlayManagerTransaction tx = new OverlayManagerTransaction.Builder()
                     .registerFabricatedOverlay(overlay)

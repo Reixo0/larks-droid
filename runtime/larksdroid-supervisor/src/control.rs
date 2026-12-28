@@ -120,6 +120,25 @@ pub enum ControlRequest {
         /// Square PNG extent.
         size: u32,
     },
+    /// Render icons for the host to shape itself: each answer is `w` and a
+    /// PNG of the uncut square, `i` and a PNG of an icon with no such square,
+    /// or empty where there is none.
+    IconArt {
+        /// Exact launcher components (at most 32).
+        components: Vec<String>,
+        /// Android user (currently zero).
+        user: u32,
+        /// Square PNG extent.
+        size: u32,
+        /// The icon pack to take them from, or the apps' own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pack: Option<String>,
+    },
+    /// List the installed icon packs.
+    IconPacks {
+        /// Android user (currently zero).
+        user: u32,
+    },
     /// Install a standalone APK supplied as a file descriptor on this connection.
     Install {
         /// Android user identifier.
@@ -335,6 +354,18 @@ pub struct AndroidApplication {
     pub icon_key: String,
 }
 
+/// One installed Android icon pack.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IconPack {
+    /// Localized Android label.
+    pub name: String,
+    /// The pack's package.
+    pub package: String,
+    /// Changes with each version of the pack.
+    pub key: String,
+}
+
 /// What `ApplicationAction` does to a package.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -486,6 +517,9 @@ pub struct ControlResponse {
     /// Component-to-base64 PNG batch, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_icons: Option<std::collections::BTreeMap<String, String>>,
+    /// The installed icon packs, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_packs: Option<Vec<IconPack>>,
     /// Android log snapshot or crash report, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<String>,
@@ -618,7 +652,14 @@ impl Daemon {
                 components,
                 user,
                 size,
-            } => self.application_icons(peer_uid, &components, user, size),
+            } => self.icon_batch(peer_uid, &components, user, size, None),
+            ControlRequest::IconArt {
+                components,
+                user,
+                size,
+                pack,
+            } => self.icon_batch(peer_uid, &components, user, size, Some(pack.as_deref())),
+            ControlRequest::IconPacks { user } => self.icon_packs(peer_uid, user),
             ControlRequest::Install { user } => self.install(peer_uid, user, file),
             ControlRequest::Backup { spec } => self.storage(peer_uid, &spec, file, false),
             ControlRequest::Restore { spec } => self.storage(peer_uid, &spec, file, true),
@@ -746,6 +787,7 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         })
     }
 
@@ -975,6 +1017,7 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         })
     }
 
@@ -1012,6 +1055,7 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         })
     }
 
@@ -1088,15 +1132,39 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         })
     }
 
-    fn application_icons(
+    fn icon_packs(&self, peer_uid: u32, user: u32) -> Result<ControlResponse, ControlError> {
+        validate_android_user(user)?;
+        let active = self.require_active_cell(peer_uid, None)?;
+        let init = active.ready_init(&self.progress)?;
+        let output = framework_request(
+            init,
+            framework_wire::ICON_PACKS,
+            &self.progress,
+            &serde_json::json!({"user":user}),
+        )?;
+        let packs: Vec<IconPack> = serde_json::from_str(&output)?;
+        // The host names a folder after each.
+        for pack in &packs {
+            validate_package(&pack.package)?;
+        }
+        let mut response = self.success("listed Android icon packs");
+        response.icon_packs = Some(packs);
+        Ok(response)
+    }
+
+    /// Icons as Android draws them, or `art` for the host to shape: of the
+    /// apps, or of the icon pack it names.
+    fn icon_batch(
         &self,
         peer_uid: u32,
         components: &[String],
         user: u32,
         size: u32,
+        art: Option<Option<&str>>,
     ) -> Result<ControlResponse, ControlError> {
         if user != 0
             || components.is_empty()
@@ -1110,17 +1178,22 @@ impl Daemon {
         for component in components {
             validate_component(component)?;
         }
+        let mut asked = serde_json::json!({"user":user,"components":components,"size":size});
+        if let Some(pack) = art {
+            asked["art"] = true.into();
+            if let Some(pack) = pack {
+                validate_package(pack)?;
+                asked["package"] = pack.into();
+            }
+        }
         let active = self.require_active_cell(peer_uid, None)?;
         let init = active.ready_init(&self.progress)?;
-        let result = framework_request(
-            init,
-            framework_wire::ICONS,
-            &self.progress,
-            &serde_json::json!({"user":user,"components":components,"size":size}),
-        )?;
+        let result = framework_request(init, framework_wire::ICONS, &self.progress, &asked)?;
         let icons: std::collections::BTreeMap<String, String> = serde_json::from_str(&result)?;
         if icons.iter().any(|(name, png)| {
-            !components.contains(name) || png.is_empty() || png.len() > 2 * 1024 * 1024
+            !components.contains(name)
+                || (png.is_empty() && art.is_none())
+                || png.len() > 2 * 1024 * 1024
         }) {
             return Err(ControlError::Invalid(
                 "framework returned invalid icon batch".into(),
@@ -1325,6 +1398,7 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         })
     }
 
@@ -1509,6 +1583,7 @@ impl Daemon {
             shortcuts: None,
             display: None,
             games_driver: None,
+            icon_packs: None,
         }
     }
 
@@ -2420,6 +2495,7 @@ mod tests {
                         shortcuts: None,
                         display: None,
                         games_driver: None,
+                        icon_packs: None,
                     },
                 )
                 .unwrap();

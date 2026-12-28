@@ -19,7 +19,7 @@ pub(super) fn set_night(pid: u32, night: bool) -> Result<(), ControlError> {
     check_result(&output, value)
 }
 
-const MAX_MONET_PALETTE_BYTES: usize = 16_384;
+const MAX_MONET_PALETTE_BYTES: usize = 32_768;
 
 pub(super) fn set_monet_palette(pid: u32, palette: &str) -> Result<(), ControlError> {
     if palette.is_empty()

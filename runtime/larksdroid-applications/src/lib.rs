@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+mod art;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
@@ -14,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use larksdroid_contracts::applications::application_id;
 use larksdroid_supervisor::control::{
-    AndroidApplication, ControlRequest, DEFAULT_CONTROL_SOCKET, parse_launch_resolution, request,
+    AndroidApplication, ControlRequest, DEFAULT_CONTROL_SOCKET, IconPack, parse_launch_resolution,
+    request,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -34,6 +37,8 @@ pub struct CatalogPaths {
     pub icons: PathBuf,
     /// Last successfully reconciled catalog state.
     pub manifest: PathBuf,
+    /// Uncut icons and the icon packs' ones, for Larks to shape.
+    pub art: PathBuf,
 }
 
 impl CatalogPaths {
@@ -61,12 +66,14 @@ impl CatalogPaths {
             applications: data_root.join("applications"),
             icons: data_root.join("icons/hicolor/128x128/apps"),
             manifest: state_root.join("larksdroid/application-catalog-v1.json"),
+            art: data_root.join("larksdroid/icon-art"),
         })
     }
 
     /// Construct explicit paths for packaging and integration tests.
     pub fn new(applications: PathBuf, icons: PathBuf, manifest: PathBuf) -> Self {
         Self {
+            art: manifest.with_file_name("icon-art"),
             applications,
             icons,
             manifest,
@@ -107,6 +114,35 @@ pub trait ApplicationSource {
                     .ok()
                     .map(|bytes| (component.clone(), bytes))
             })
+            .collect())
+    }
+
+    /// The installed icon packs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transport or runtime error.
+    fn icon_packs(&mut self) -> Result<Vec<IconPack>, CatalogError> {
+        Ok(Vec::new())
+    }
+
+    /// Icons to shape here, of the apps or of `pack`; see
+    /// [`ControlRequest::IconArt`] for the answers. Omitted entries are
+    /// retried after transient failures.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transport, runtime, or image-encoding error.
+    fn icon_art(
+        &mut self,
+        components: &[String],
+        size: u32,
+        pack: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, CatalogError> {
+        let _ = (size, pack);
+        Ok(components
+            .iter()
+            .map(|component| (component.clone(), String::new()))
             .collect())
     }
 }
@@ -189,6 +225,39 @@ impl ApplicationSource for ControlCatalog {
             .into_iter()
             .map(|(name, png)| decode_base64(&png).map(|bytes| (name, bytes)))
             .collect()
+    }
+
+    fn icon_packs(&mut self) -> Result<Vec<IconPack>, CatalogError> {
+        let response = request(&self.socket, &ControlRequest::IconPacks { user: self.user })?;
+        if !response.ok {
+            return Err(CatalogError::Control(response.message));
+        }
+        response
+            .icon_packs
+            .ok_or(CatalogError::MissingResponseData("icon pack list"))
+    }
+
+    fn icon_art(
+        &mut self,
+        components: &[String],
+        size: u32,
+        pack: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, CatalogError> {
+        let response = request(
+            &self.socket,
+            &ControlRequest::IconArt {
+                components: components.to_vec(),
+                user: self.user,
+                size,
+                pack: pack.map(str::to_owned),
+            },
+        )?;
+        if !response.ok {
+            return Err(CatalogError::Control(response.message));
+        }
+        response
+            .application_icons
+            .ok_or(CatalogError::MissingResponseData("icon art batch"))
     }
 }
 
@@ -407,6 +476,17 @@ pub fn reconcile(
     summary.entries_removed += remove_stale(&paths.icons, "png", &live_icons)?;
     let encoded = serde_json::to_vec_pretty(&current)?;
     let _ = write_if_changed(&paths.manifest, &encoded)?;
+    // Last, and apart: the launcher works without it.
+    match art::reconcile(&paths.art, &applications, source) {
+        Ok((updated, retry)) => {
+            summary.icons_updated += updated;
+            summary.retry_needed |= retry;
+        }
+        Err(error) => {
+            summary.retry_needed = true;
+            eprintln!("larksdroid-applications: icon art deferred: {error}");
+        }
+    }
     Ok(summary)
 }
 
@@ -436,6 +516,11 @@ pub fn remove_managed(paths: &CatalogPaths) -> Result<usize, CatalogError> {
                 Err(error) => return Err(io_error("remove managed catalog entry", error)),
             }
         }
+    }
+    match fs::remove_dir_all(&paths.art) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("remove icon art", error)),
     }
     match fs::remove_file(&paths.manifest) {
         Ok(()) => {}

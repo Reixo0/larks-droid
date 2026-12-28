@@ -53,6 +53,11 @@ public final class LarksDroidFrameworkControl {
                 Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE, Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE,
                 Intent.ACTION_PACKAGES_SUSPENDED, Intent.ACTION_PACKAGES_UNSUSPENDED}) configuration.addAction(action);
         service.mContext.registerReceiver(changes, configuration, Context.RECEIVER_NOT_EXPORTED);
+        // The icon shape is an overlay on "android": its icons are drawn again.
+        IntentFilter overlays = new IntentFilter(Intent.ACTION_OVERLAY_CHANGED);
+        overlays.addDataScheme("package");
+        overlays.addDataSchemeSpecificPart("android", android.os.PatternMatcher.PATTERN_LITERAL);
+        service.mContext.registerReceiver(changes, overlays, Context.RECEIVER_NOT_EXPORTED);
         Thread worker = new Thread(this::serve, "LarksDroidRPC");
         worker.setDaemon(true); worker.start(); started = true;
         SystemProperties.set("sys.larksdroid.framework_ready", "1");
@@ -175,15 +180,22 @@ public final class LarksDroidFrameworkControl {
                 if (size < 16 || size > 512) throw new IllegalArgumentException("Invalid icon size");
                 if ((long) size * size * components.length() > 1048576)
                     throw new IllegalArgumentException("Icon batch exceeds pixel budget");
+                boolean art = request.optBoolean("art");
+                String pack = art && request.has("package") ? packageOf(request) : null;
                 JSONObject icons = new JSONObject();
                 for (int i = 0; i < components.length(); i++) {
                     String name = components.getString(i);
-                    try { icons.put(name, LarksDroidApplicationCatalog.renderIcon(
-                            service.mContext, 0, ComponentName.unflattenFromString(name), size)); }
+                    ComponentName component = ComponentName.unflattenFromString(name);
+                    try {
+                        icons.put(name, art
+                                ? LarksDroidApplicationCatalog.renderArt(service.mContext, 0, component, size, pack)
+                                : LarksDroidApplicationCatalog.renderIcon(service.mContext, 0, component, size));
+                    }
                     catch (Exception error) { /* Package removal can race a batch; retry after its event. */ }
                 }
                 return icons.toString();
             }
+            case 16: return LarksDroidIconPacks.list(service.mContext.getPackageManager()).toString();
             case 5: return LarksDroidPackageControl.details(service.mContext, packageOf(request)).toString();
             case 6: return LarksDroidPackageControl.act(
                     service.mContext, backend, packageOf(request), request.getString("action"));

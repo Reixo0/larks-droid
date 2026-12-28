@@ -36,6 +36,10 @@ pub const SHARE: u16 = 13;
 pub const SHORTCUTS: u16 = 14;
 /// Open one of a package's shortcuts.
 pub const SHORTCUT_START: u16 = 15;
+/// List the installed icon packs.
+pub const ICON_PACKS: u16 = 16;
+/// The last request there is: the framework takes none past it.
+pub const LAST: u16 = ICON_PACKS;
 /// Error bit in a response opcode.
 pub const ERROR: u16 = 0x8000;
 
