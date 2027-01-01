@@ -3608,7 +3608,7 @@ fn main() {
     // SAFETY: the process is still single-threaded. Mesa consumes this optional
     // worker policy after its own full-affinity reset, before executing jobs.
     if let Some(groups) =
-        larksdroid_cpu_placement::initialize(larksdroid_cpu_placement::Role::Graphics)
+        larksdroid_cpu_placement::initialize(larksdroid_cpu_placement::Role::Normal)
     {
         unsafe {
             env::set_var("MESA_BACKGROUND_CPUS", groups.background.list());
@@ -3641,7 +3641,7 @@ fn run() -> Result<(), PresenterError> {
         socket_path.with_file_name("notifications.sock"),
         host_grants.clone(),
     );
-    larksdroid_cpu_placement::current(larksdroid_cpu_placement::Role::Graphics);
+    larksdroid_cpu_placement::current(larksdroid_cpu_placement::Role::Normal);
     let _notifications = notifications?;
     widgets::start(
         socket_path.with_file_name("widgets.sock"),
