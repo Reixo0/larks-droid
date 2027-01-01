@@ -45,6 +45,8 @@ pub const KIND_TASK_FOCUS: u8 = 4;
 pub const KIND_TASK_CLOSE: u8 = 5;
 /// Record kind for the aggregate host display-power state.
 pub const KIND_DISPLAY_POWER: u8 = 6;
+/// Record kind for a routed mouse/touchpad scroll event.
+pub const KIND_SCROLL: u8 = 7;
 /// Highest pointer identity accepted by Android `MotionEvent`.
 pub const MAX_POINTER_ID: u32 = 31;
 /// Highest key identity defined by Linux's evdev input ABI.
@@ -158,6 +160,53 @@ pub fn encode_touch(
     record[28..32].copy_from_slice(&y_fixed.to_le_bytes());
     record[32..34].copy_from_slice(&pressure.to_le_bytes());
     // Bytes 34..36 are reserved and remain zero.
+    record[36..40].copy_from_slice(&task_id.to_le_bytes());
+    record[40..48].copy_from_slice(&incarnation.to_le_bytes());
+    Ok(record)
+}
+
+/// Encode one routed scroll sample.
+///
+/// `x_fixed`/`y_fixed` are task-local buffer pixels in signed 16.16 fixed
+/// point; `hscroll_fixed`/`vscroll_fixed` are scroll notches in signed 16.16
+/// fixed point using Android's axis signs (+vscroll = up, +hscroll = right).
+///
+/// # Errors
+///
+/// Rejects display, task, or incarnation values Android cannot represent.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_scroll(
+    android_display: u32,
+    task_id: u64,
+    timestamp_nanos: u64,
+    x_fixed: i32,
+    y_fixed: i32,
+    hscroll_fixed: i32,
+    vscroll_fixed: i32,
+    incarnation: u64,
+) -> Result<[u8; RECORD_BYTES], InputProtocolError> {
+    if incarnation == 0 || incarnation > i64::MAX as u64 {
+        return Err(InputProtocolError::Incarnation);
+    }
+    if android_display > i32::MAX as u32 {
+        return Err(InputProtocolError::AndroidDisplay);
+    }
+    let task_id = u32::try_from(task_id).map_err(|_| InputProtocolError::TaskId)?;
+    if task_id == 0 || task_id > i32::MAX as u32 {
+        return Err(InputProtocolError::TaskId);
+    }
+
+    let mut record = [0_u8; RECORD_BYTES];
+    record[0..4].copy_from_slice(&MAGIC);
+    record[4..6].copy_from_slice(&PROTOCOL_MAJOR.to_le_bytes());
+    record[6] = KIND_SCROLL;
+    record[7] = 0;
+    record[8..12].copy_from_slice(&android_display.to_le_bytes());
+    record[12..16].copy_from_slice(&vscroll_fixed.to_le_bytes());
+    record[16..24].copy_from_slice(&timestamp_nanos.to_le_bytes());
+    record[24..28].copy_from_slice(&x_fixed.to_le_bytes());
+    record[28..32].copy_from_slice(&y_fixed.to_le_bytes());
+    record[32..36].copy_from_slice(&hscroll_fixed.to_le_bytes());
     record[36..40].copy_from_slice(&task_id.to_le_bytes());
     record[40..48].copy_from_slice(&incarnation.to_le_bytes());
     Ok(record)
@@ -353,6 +402,17 @@ pub enum Payload {
         /// Host route sequence number.
         serial: u64,
     },
+    /// Task-local physical pixel pointer position and Android scroll axes.
+    Scroll {
+        /// Horizontal task-local coordinate.
+        x: f32,
+        /// Vertical task-local coordinate.
+        y: f32,
+        /// Horizontal scroll in Android notches (+right).
+        hscroll: f32,
+        /// Vertical scroll in Android notches (+up).
+        vscroll: f32,
+    },
 }
 
 /// One validated native input receiver record.
@@ -416,6 +476,12 @@ pub fn decode(bytes: &[u8]) -> Result<Record, InputProtocolError> {
                 serial: wide(28),
             }
         }
+        KIND_SCROLL if action == 0 => Payload::Scroll {
+            x: i32::from_le_bytes(bytes[24..28].try_into().unwrap()) as f32 / 65536.0,
+            y: i32::from_le_bytes(bytes[28..32].try_into().unwrap()) as f32 / 65536.0,
+            hscroll: i32::from_le_bytes(bytes[32..36].try_into().unwrap()) as f32 / 65536.0,
+            vscroll: i32::from_le_bytes(bytes[12..16].try_into().unwrap()) as f32 / 65536.0,
+        },
         _ => return Err(InputProtocolError::Record),
     };
     Ok(Record::Input(Sample {
@@ -468,6 +534,19 @@ mod tests {
         assert_eq!(
             decode(&encode_display_power(false)),
             Ok(Record::DisplayPower(false))
+        );
+        let scroll = encode_scroll(0, 42, 100, 10 << 16, 20 << 16, 1 << 16, -(2 << 16), 7).unwrap();
+        let Record::Input(sample) = decode(&scroll).unwrap() else {
+            panic!("scroll expected")
+        };
+        assert_eq!(
+            sample.payload,
+            Payload::Scroll {
+                x: 10.0,
+                y: 20.0,
+                hscroll: 1.0,
+                vscroll: -2.0,
+            }
         );
     }
 

@@ -162,6 +162,21 @@ bool LarksDroidInput::inject(uintptr_t context, const LarksDroidInputEvent* even
                 AMOTION_EVENT_INVALID_CURSOR_POSITION, ui::Transform{}, event->downTime,
                 event->eventTime, event->count, properties.data(), coords.data());
         androidEvent = &motion;
+    } else if (event->kind == 7 && event->count == 1) {
+        PointerProperties prop{};
+        PointerCoords coords{};
+        prop.id = 0;
+        prop.toolType = ToolType::MOUSE;
+        coords.setAxisValue(AMOTION_EVENT_AXIS_X, event->pointers[0].x);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_Y, event->pointers[0].y);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_VSCROLL, event->pointers[0].pressure);
+        coords.setAxisValue(AMOTION_EVENT_AXIS_HSCROLL, event->pointers[1].x);
+        motion.initialize(ids.nextId(), -1, AINPUT_SOURCE_MOUSE, ui::LogicalDisplayId{event->display},
+                {}, AMOTION_EVENT_ACTION_SCROLL, 0, ftl::Flags<MotionFlag>(0), 0, 0, 0,
+                MotionClassification::NONE, ui::Transform{}, 1.0f, 1.0f,
+                event->pointers[0].x, event->pointers[0].y, ui::Transform{},
+                event->eventTime, event->eventTime, 1, &prop, &coords);
+        androidEvent = &motion;
     } else return false;
     // The pinned dispatcher validates and updates its injection verifier before
     // enqueueing even in NONE mode. FAILED therefore must reach Rust; a socket

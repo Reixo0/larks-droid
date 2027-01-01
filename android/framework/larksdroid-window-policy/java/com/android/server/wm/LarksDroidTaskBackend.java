@@ -488,6 +488,7 @@ final class LarksDroidTaskBackend {
         }
         chain.collect(root);
         root.setWindowingMode(windowingMode);
+        root.forAllWindows(WindowState::notifyInsetsChanged, true);
         if (transition != null) {
             transitions.requestStartTransition(transition, root, null /* remote */, null /* display */);
         }

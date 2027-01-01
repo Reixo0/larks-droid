@@ -125,8 +125,8 @@ public final class WidgetService extends Service {
         for (int i = 0; i < shown.size(); i++) {
             WidgetSurface old = shown.valueAt(i);
             ComponentName preview = previews.get(old.id);
-            if (preview != null) preview(old.id, preview, old.width, old.height);
-            else show(old.id, old.width, old.height, true);
+            if (preview != null) preview(old.id, preview, old.width, old.height, old.dpi);
+            else show(old.id, old.width, old.height, old.dpi, true);
         }
     }
 
@@ -144,7 +144,8 @@ public final class WidgetService extends Service {
                 visible = request.getBoolean("on");
                 for (int i = 0; i < shown.size(); i++) shown.valueAt(i).setVisible(visible);
                 break;
-            case "show": show(request.getInt("id"), side(request, "w"), side(request, "h"), false); break;
+            case "show": show(request.getInt("id"), side(request, "w"), side(request, "h"),
+                    request.optInt("dpi", 0), false); break;
             case "hide":
                 pending.remove(request.getInt("id"));
                 release(request.getInt("id"));
@@ -169,7 +170,7 @@ public final class WidgetService extends Service {
                 int id = request.getInt("id");
                 ComponentName provider = ComponentName.unflattenFromString(request.getString("provider"));
                 if (id >= 0 || provider == null) throw new IllegalArgumentException("Invalid preview");
-                preview(id, provider, side(request, "w"), side(request, "h"));
+                preview(id, provider, side(request, "w"), side(request, "h"), request.optInt("dpi", 0));
                 break;
             }
             case "setup": WidgetSetupActivity.open(this, request.getInt("id")); break;
@@ -184,15 +185,15 @@ public final class WidgetService extends Service {
         return side;
     }
 
-    private void show(int id, int width, int height, boolean anew) {
+    private void show(int id, int width, int height, int dpi, boolean anew) {
         WidgetSurface old = shown.get(id);
-        if (old != null && !anew && old.width == width && old.height == height) return;
+        if (old != null && !anew && old.width == width && old.height == height && old.dpi == dpi) return;
         AppWidgetProviderInfo info = manager.getAppWidgetInfo(id);
         if (info == null) {
             release(id);
             for (int own : host.getAppWidgetIds()) {
                 if (own != id) continue;
-                pending.put(id, new int[] {width, height});
+                pending.put(id, new int[] {width, height, dpi});
                 return;
             }
             // Its app was uninstalled, or Android's storage was replaced.
@@ -202,7 +203,7 @@ public final class WidgetService extends Service {
         pending.remove(id);
         release(id);
         try {
-            WidgetSurface widget = new WidgetSurface(this, id, width, height, visible, sender, this::frame,
+            WidgetSurface widget = new WidgetSurface(this, id, width, height, dpi, visible, sender, this::frame,
                     context -> (WidgetView) host.createView(context, id, info));
             shown.put(id, widget);
             describe(widget);
@@ -217,20 +218,20 @@ public final class WidgetService extends Service {
      * preview its app made, its preview layout, then its picture. The shell draws the app's icon
      * for a widget with none of them.
      */
-    private void preview(int id, ComponentName provider, int width, int height) {
+    private void preview(int id, ComponentName provider, int width, int height, int dpi) {
         release(id);
         AppWidgetProviderInfo info = null;
         for (AppWidgetProviderInfo one : manager.getInstalledProviders())
             if (one.provider.equals(provider)) info = one;
         try {
             RemoteViews layout = info == null ? null : previewLayout(info);
-            Drawable picture = info == null || layout != null ? null : info.loadPreviewImage(this, 0);
+            Drawable picture = info == null || layout != null ? null : info.loadPreviewImage(this, dpi);
             if (layout == null && picture == null) {
                 send(message("plain").with("id", id));
                 return;
             }
             AppWidgetProviderInfo found = info;
-            WidgetSurface surface = new WidgetSurface(this, id, width, height, visible, sender, this::frame,
+            WidgetSurface surface = new WidgetSurface(this, id, width, height, dpi, visible, sender, this::frame,
                     context -> {
                 WidgetView view = new WidgetView(context, WidgetService.this::interact, () -> { });
                 view.setAppWidget(-1, found);
@@ -327,7 +328,9 @@ public final class WidgetService extends Service {
     private void list() throws Exception {
         JSONArray items = new JSONArray();
         for (AppWidgetProviderInfo info : manager.getInstalledProviders()) items.put(describe(info));
-        send(message("providers").with("items", items));
+        send(message("providers")
+                .with("dpi", getResources().getConfiguration().densityDpi)
+                .with("items", items));
     }
 
     /** Sizes in pixels of the screen, as Android gives them. */
@@ -372,8 +375,10 @@ public final class WidgetService extends Service {
         }
         @Override protected void onProvidersChanged() {
             SparseArray<int[]> again = pending.clone();
-            for (int i = 0; i < again.size(); i++)
-                show(again.keyAt(i), again.valueAt(i)[0], again.valueAt(i)[1], false);
+            for (int i = 0; i < again.size(); i++) {
+                int[] size = again.valueAt(i);
+                show(again.keyAt(i), size[0], size[1], size.length > 2 ? size[2] : 0, false);
+            }
         }
         @Override public void onAppWidgetRemoved(int id) {
             pending.remove(id);

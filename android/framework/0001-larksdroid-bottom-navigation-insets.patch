@@ -157,33 +157,36 @@ index 9d2e6435..fe4fb7bb 100644
      public static final int CONTROLLABLE_TYPES = WindowInsets.Type.statusBars()
              | WindowInsets.Type.navigationBars()
              | WindowInsets.Type.ime();
-@@ -352,7 +360,13 @@ class InsetsPolicy {
+@@ -352,7 +360,15 @@ class InsetsPolicy {
          }
          state = adjustVisibilityForIme(target, state, state == originalState);
          state = mPolicy.replaceInsetsSourcesIfNeeded(state, state == originalState);
 -        return adjustInsetsForRoundedCorners(target.mToken, state, state == originalState);
 +        state = adjustInsetsForRoundedCorners(target.mToken, state, state == originalState);
 +        // Apply after freeform filtering, transient visibility and IME adjustments.
-+        // Host system bars are always present and has no Android control leash.
-+        if (mLarksDroidSystemBars && target.mActivityRecord != null) {
++        // Host system bars are for fullscreen phone tasks only; freeform monitor
++        // windows have desktop title bars and must not get phone status/nav insets.
++        if (mLarksDroidSystemBars && target.mActivityRecord != null
++                && !target.inFreeformWindowingMode()) {
 +            state = LarksDroidSystemBarInsets.apply(state, larksdroidShortSide(), target);
 +        }
 +        return state;
      }
  
      @NonNull
-@@ -377,6 +391,10 @@ class InsetsPolicy {
+@@ -377,6 +393,11 @@ class InsetsPolicy {
              }
          }
          adjustInsetsForRoundedCorners(token, outInsetsState, false /* copyState */);
-+        if (mLarksDroidSystemBars && token != null && token.asActivityRecord() != null) {
++        if (mLarksDroidSystemBars && token != null && token.asActivityRecord() != null
++                && !token.inFreeformWindowingMode()) {
 +            outInsetsState.set(LarksDroidSystemBarInsets.apply(
 +                    outInsetsState, larksdroidShortSide(), null /* window */));
 +        }
          if (token != null && token.hasSizeCompatBounds()) {
              outInsetsState.scale(1f / token.getCompatScale());
          }
-@@ -573,6 +591,21 @@ class InsetsPolicy {
+@@ -573,6 +594,21 @@ class InsetsPolicy {
          mStateController.onRequestedVisibleTypesChanged(caller, changedTypes, statsToken);
          checkAbortTransient(caller);
          updateBarControlTarget(mFocusedWin);

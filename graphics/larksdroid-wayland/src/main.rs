@@ -657,9 +657,21 @@ impl App {
                     Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
                 });
                 let scale_120 = output_scale_120(size, logical, info.scale_factor);
-                Some((size, self.densities.dpi(info.name.as_deref(), scale_120)))
+                let logical_area = logical.map_or_else(
+                    || {
+                        let w = u64::from(size.0) * 120 / u64::from(scale_120.max(1));
+                        let h = u64::from(size.1) * 120 / u64::from(scale_120.max(1));
+                        w * h
+                    },
+                    |(w, h)| u64::from(w) * u64::from(h),
+                );
+                let external = !density::is_internal_output(info.name.as_deref());
+                Some((
+                    (external, logical_area),
+                    self.densities.dpi(info.name.as_deref(), scale_120),
+                ))
             })
-            .max_by_key(|((width, height), _)| u64::from(*width) * u64::from(*height))
+            .max_by_key(|(rank, _)| *rank)
             .map(|(_, dpi)| dpi)
     }
 
@@ -3361,6 +3373,65 @@ impl PointerHandler for App {
                             })
                     {
                         self.fail(&error);
+                    }
+                }
+                PointerEventKind::Axis {
+                    time,
+                    horizontal,
+                    vertical,
+                    ..
+                } => {
+                    let Some(object) = object else { continue };
+                    let axis_notches =
+                        |axis: smithay_client_toolkit::seat::pointer::AxisScroll, sign: f64| -> f64 {
+                            if axis.value120 != 0 {
+                                sign * f64::from(axis.value120) / 120.0
+                            } else if axis.discrete != 0 {
+                                sign * f64::from(axis.discrete)
+                            } else if axis.absolute.is_finite() && axis.absolute != 0.0 {
+                                sign * axis.absolute / 15.0
+                            } else {
+                                0.0
+                            }
+                        };
+                    // Wayland +vertical scrolls down; Android +VSCROLL scrolls up.
+                    let vscroll = axis_notches(vertical, -1.0);
+                    let hscroll = axis_notches(horizontal, 1.0);
+                    if vscroll == 0.0 && hscroll == 0.0 {
+                        continue;
+                    }
+                    let to_fixed = |v: f64| -> i32 {
+                        (v * 65536.0)
+                            .round()
+                            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+                    };
+                    let (x_fixed, y_fixed) = self.fixed_position(object, event.position);
+                    let Some((route, scale)) = self.tasks.get(&object).and_then(|task| {
+                        if task.closing {
+                            return None;
+                        }
+                        Some((
+                            task.input_route?,
+                            (task.applied_scale_120, FRACTIONAL_SCALE_DENOMINATOR),
+                        ))
+                    }) else {
+                        continue;
+                    };
+                    match self.input_time(input_time::Device::Pointer, time) {
+                        Ok(time) => {
+                            if let Err(error) = self.direct_input.send_scroll(
+                                route,
+                                scale,
+                                time,
+                                x_fixed,
+                                y_fixed,
+                                to_fixed(hscroll),
+                                to_fixed(vscroll),
+                            ) {
+                                eprintln!("LarksDroid direct input scroll: {error}");
+                            }
+                        }
+                        Err(error) => self.fail(&error),
                     }
                 }
                 _ => {}

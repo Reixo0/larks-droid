@@ -2,8 +2,8 @@
 use larksdroid_larks_ipc::{IpcError, SeqPacket};
 use larksdroid_larks_protocol::{InputEvent, TouchAction};
 use larksdroid_input_protocol::{
-    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, encode_display_power, encode_key, encode_touch,
-    scale_fixed,
+    MAX_POINTER_ID, PROTOCOL_MAJOR, RECORD_BYTES, encode_display_power, encode_key, encode_scroll,
+    encode_touch, scale_fixed,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -217,6 +217,38 @@ impl DirectInput {
             }
         }
         .or_else(|error| self.fail(&format!("invalid native input: {error}")))?;
+        self.enqueue(record)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_scroll(
+        &mut self,
+        route: Route,
+        scale: (u32, u32),
+        timestamp: u64,
+        x_fixed: i32,
+        y_fixed: i32,
+        hscroll_fixed: i32,
+        vscroll_fixed: i32,
+    ) -> Result<(), String> {
+        if self.socket.is_none() {
+            return Err("native input is reconnecting".into());
+        }
+        let x = scale_fixed(x_fixed, scale.0, scale.1)
+            .or_else(|error| self.fail(&format!("invalid native scroll x: {error}")))?;
+        let y = scale_fixed(y_fixed, scale.0, scale.1)
+            .or_else(|error| self.fail(&format!("invalid native scroll y: {error}")))?;
+        let record = encode_scroll(
+            route.display,
+            route.task,
+            timestamp,
+            x,
+            y,
+            hscroll_fixed,
+            vscroll_fixed,
+            route.incarnation,
+        )
+        .or_else(|error| self.fail(&format!("invalid native scroll: {error}")))?;
         self.enqueue(record)
     }
 

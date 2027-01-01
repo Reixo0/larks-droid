@@ -31,7 +31,7 @@ final class WidgetSurface {
     /** Pixels of one picture; the receiver closes the image. */
     interface Frames { void frame(WidgetSurface from, Image image); }
 
-    final int id, width, height;
+    final int id, width, height, dpi;
     final WidgetView view;
     private final ImageReader reader;
     private final VirtualDisplay display;
@@ -47,10 +47,11 @@ final class WidgetSurface {
 
     interface Views { WidgetView create(Context context); }
 
-    WidgetSurface(Context context, int id, int width, int height, boolean visible,
+    WidgetSurface(Context context, int id, int width, int height, int dpi, boolean visible,
             Handler frameHandler, Frames frames, Views views) {
-        this.id = id; this.width = width; this.height = height;
-        int dpi = context.getResources().getConfiguration().densityDpi;
+        this.id = id; this.width = width; this.height = height; this.dpi = dpi;
+        int effectiveDpi = dpi >= 72 && dpi <= 1280
+                ? dpi : context.getResources().getConfiguration().densityDpi;
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3,
                 HardwareBuffer.USAGE_CPU_READ_OFTEN | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
                         | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
@@ -65,7 +66,7 @@ final class WidgetSurface {
             DisplayManager displays = context.getSystemService(DisplayManager.class);
             // As fast as the screen: a virtual display runs at 60 Hz unless asked.
             VirtualDisplayConfig.Builder config = new VirtualDisplayConfig.Builder(
-                    "larks-widget-" + id, width, height, dpi)
+                    "larks-widget-" + id, width, height, effectiveDpi)
                     .setFlags(DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)
                     .setRequestedRefreshRate(displays.getDisplay(android.view.Display.DEFAULT_DISPLAY)
                             .getMode().getRefreshRate());

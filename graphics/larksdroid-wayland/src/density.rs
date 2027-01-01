@@ -22,10 +22,21 @@ use serde::Deserialize;
 const DPI: std::ops::RangeInclusive<u32> = 72..=1280;
 /// Wayland fractional scales are in 120ths.
 const SCALE_DENOMINATOR: f64 = 120.0;
-/// The density per unit of scale when nothing is chosen: 460 dpi at scale 2,
-/// which draws apps the size a stock Android phone does side by side.
-/// Android's own 160 per scale drew them smaller than the host's.
-const DEFAULT_DPI_PER_SCALE: f64 = 230.0;
+/// The density per unit of scale on the phone's built-in panel when nothing
+/// is chosen: 460 dpi at scale 2, which draws apps the size a stock Android
+/// phone does side by side.
+const DEFAULT_PHONE_DPI_PER_SCALE: f64 = 230.0;
+/// The density per unit of scale on external monitors when nothing is chosen:
+/// 160 dpi at scale 1 (1 dp = 1 logical px, as on ChromeOS / CapivaOS).
+const DEFAULT_MONITOR_DPI_PER_SCALE: f64 = 160.0;
+
+pub(super) fn is_internal_output(output: Option<&str>) -> bool {
+    output.is_none_or(|name| {
+        ["DSI-", "eDP-", "LVDS-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    })
+}
 
 #[derive(Default, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -111,10 +122,15 @@ impl Densities {
 }
 
 fn dpi(file: &File, output: Option<&str>, scale_120: u32) -> u32 {
+    let default = if is_internal_output(output) {
+        DEFAULT_PHONE_DPI_PER_SCALE
+    } else {
+        DEFAULT_MONITOR_DPI_PER_SCALE
+    };
     let per_scale = output
         .and_then(|name| file.outputs.get(name).copied())
         .or(file.dpi_per_scale)
-        .unwrap_or(DEFAULT_DPI_PER_SCALE);
+        .unwrap_or(default);
     Some((per_scale * f64::from(scale_120) / SCALE_DENOMINATOR).round())
         .filter(|dpi| dpi.is_finite() && *dpi >= 0.0 && *dpi <= f64::from(u32::MAX))
         .map(|dpi| dpi as u32)
@@ -168,8 +184,12 @@ mod tests {
     #[test]
     fn nothing_set_takes_the_default() {
         assert_eq!(dpi(&File::default(), Some("DSI-1"), 240), 460);
+        assert_eq!(dpi(&File::default(), Some("DP-1"), 120), 160);
+        assert_eq!(dpi(&File::default(), Some("DP-1"), 240), 320);
+        assert_eq!(dpi(&File::default(), Some("Virtual-1"), 120), 160);
         let file: File = serde_json::from_str(r#"{"outputs": {"DP-1": 200}}"#).unwrap();
-        assert_eq!(dpi(&file, Some("HDMI-A-1"), 120), 230);
+        assert_eq!(dpi(&file, Some("HDMI-A-1"), 120), 160);
+        assert_eq!(dpi(&file, Some("DSI-1"), 240), 460);
     }
 
     #[test]

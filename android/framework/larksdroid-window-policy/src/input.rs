@@ -136,6 +136,35 @@ impl Engine {
                 self.touch(sample, target, x, y, pressure)?
             }
             Payload::Key { repeat, serial } => self.key(sample, repeat, serial)?,
+            Payload::Scroll {
+                x,
+                y,
+                hscroll,
+                vscroll,
+            } => {
+                let mut event = Event {
+                    kind: 7,
+                    display: target.display,
+                    action: 8, // AMOTION_EVENT_ACTION_SCROLL
+                    count: 1,
+                    down_time: sample.timestamp,
+                    event_time: sample.timestamp,
+                    ..Event::default()
+                };
+                event.pointers[0] = Pointer {
+                    id: 0,
+                    x: x + target.left as f32,
+                    y: y + target.top as f32,
+                    pressure: vscroll,
+                };
+                event.pointers[1] = Pointer {
+                    id: 1,
+                    x: hscroll,
+                    y: 0.0,
+                    pressure: 0.0,
+                };
+                event
+            }
         };
         Ok(Some(RoutedEvent { target, event }))
     }
