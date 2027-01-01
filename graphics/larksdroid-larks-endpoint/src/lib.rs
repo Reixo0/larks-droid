@@ -958,6 +958,12 @@ impl LarksEndpoint {
         self
     }
 
+    /// Whether Android still has `object`.
+    #[must_use]
+    pub fn has_task(&self, object: TaskObjectId) -> bool {
+        self.tasks.contains_key(&object)
+    }
+
     /// Lays `object` out at `dpi`, 0 for Android's display density. Without
     /// negotiated task density this is a no-op.
     ///

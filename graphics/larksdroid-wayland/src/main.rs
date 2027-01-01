@@ -36,9 +36,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use drm_fourcc::DrmFourcc;
+use gbm::{BufferObject, Device as GbmDevice, Modifier};
 use larksdroid_larks_endpoint::{
-    LarksEndpoint, LarksEndpointListener, EndpointAction, EndpointError, EndpointListenerError,
-    ExpectedPeer,
+    EndpointAction, EndpointError, EndpointListenerError, ExpectedPeer, LarksEndpoint,
+    LarksEndpointListener,
 };
 use larksdroid_larks_ipc::IpcError;
 use larksdroid_larks_protocol::{
@@ -47,7 +48,6 @@ use larksdroid_larks_protocol::{
 };
 use larksdroid_syncobj::{SyncobjDevice, WaylandTimeline};
 use larksdroid_window_policy::{LogicalSize, SessionMode, WindowPolicyPaths, WindowPolicyStore};
-use gbm::{BufferObject, Device as GbmDevice, Modifier};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
 use smithay_client_toolkit::dmabuf::{DmabufFeedback, DmabufHandler, DmabufState};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
@@ -96,6 +96,10 @@ use wayland_protocols::wp::presentation_time::client::wp_presentation_feedback::
 };
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
 };
 use wayland_protocols_wlr::output_power_management::v1::client::{
     zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
@@ -232,7 +236,19 @@ struct SceneFeedback {
 }
 const MAX_SCENE_FEEDBACK: usize = 8;
 
+/// Asks the shell to draw a window's title bar. The protocol wants it gone
+/// before the window's toplevel, or the compositor drops the connection and
+/// Android with it, so it stands ahead of the window in [`TaskWindow`].
+struct TitleBar(ZxdgToplevelDecorationV1);
+
+impl Drop for TitleBar {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
 struct TaskWindow {
+    title_bar: Option<TitleBar>,
     timeline: frame_timeline::Timeline,
     layers: Option<layers::Stream>,
     package: String,
@@ -360,6 +376,7 @@ struct App {
     output_power_manager: ZwlrOutputPowerManagerV1,
     output_power: Vec<OutputPowerState>,
     idle_inhibit_manager: Option<ZwpIdleInhibitManagerV1>,
+    decoration_manager: Option<ZxdgDecorationManagerV1>,
     host_display_powered: Option<bool>,
     published_display_power: Option<bool>,
     presentation_time: PresentationTimeState,
@@ -553,9 +570,20 @@ impl App {
         })
     }
 
+    /// Android has let go of the task: its window is still here until its last
+    /// frames are back, but nothing about it can be told any more.
+    fn task_gone(&self, object: TaskObjectId) -> bool {
+        self.endpoint
+            .as_ref()
+            .is_some_and(|endpoint| !endpoint.has_task(object))
+    }
+
     /// Gives the task the density of the output it is on, when that
     /// changed: before its configure, so Android lays it out once.
     fn update_task_density(&mut self, object: TaskObjectId) -> Result<(), PresenterError> {
+        if self.task_gone(object) {
+            return Ok(());
+        }
         let Some(task) = self.tasks.get(&object) else {
             return Ok(());
         };
@@ -636,6 +664,9 @@ impl App {
     }
 
     fn update_task_refresh(&mut self, object: TaskObjectId) -> Result<(), PresenterError> {
+        if self.task_gone(object) {
+            return Ok(());
+        }
         self.update_task_density(object)?;
         let refresh = self.task_refresh_millihz(object);
         let task = self
@@ -748,7 +779,9 @@ impl App {
                     return None;
                 }
                 task.held_until = None;
-                task.held_configure.take().map(|configure| (*object, configure))
+                task.held_configure
+                    .take()
+                    .map(|configure| (*object, configure))
             })
             .collect::<Vec<_>>();
         for (object, configure) in due {
@@ -858,6 +891,7 @@ impl App {
             eprintln!("LarksDroid kept the last valid window policy: {error}");
         }
         let over_host = package == overlay::SHARE_SHEET_PACKAGE;
+        let mut title_bar = None;
         let (window, viewport, fractional_scale, sync_surface, keyboard_inset) = if headless {
             (None, None, None, None, None)
         } else {
@@ -889,6 +923,15 @@ impl App {
             if over_host && let Some(manager) = &self.overlay_manager {
                 manager.show_over_focused(window.wl_surface());
             }
+            // The shell draws the title bar on a monitor; an Android app has
+            // none of its own.
+            if !over_host && let Some(manager) = &self.decoration_manager {
+                title_bar = Some(TitleBar(manager.get_toplevel_decoration(
+                    window.xdg_toplevel(),
+                    qh,
+                    (),
+                )));
+            }
             window.commit();
             (
                 Some(window),
@@ -901,6 +944,7 @@ impl App {
         self.tasks.insert(
             object,
             TaskWindow {
+                title_bar,
                 timeline: frame_timeline::Timeline::new(
                     self.frame_timeline_manager.as_ref(),
                     window.as_ref().map(Window::wl_surface),
@@ -1757,6 +1801,7 @@ impl App {
         // callback releases the final clone. The close request is terminal:
         // destroy the role explicitly and let the remaining surface/buffer
         // objects drain independently.
+        task.title_bar.take();
         if let Some(window) = task.window.as_ref() {
             window.xdg_toplevel().destroy();
         }
@@ -1840,7 +1885,9 @@ impl App {
                     .map_err(PresenterError::Wayland)?
                 {
                     self.clear_contacts();
-                    eprintln!("LarksDroid direct input: connected to InputFlinger, wire ABI {wire}");
+                    eprintln!(
+                        "LarksDroid direct input: connected to InputFlinger, wire ABI {wire}"
+                    );
                 }
             }
             EndpointAction::BindInputRoute {
@@ -1933,7 +1980,9 @@ impl App {
                     .get(&object)
                     .ok_or(PresenterError::UnknownTask(object))?;
                 if let (Some(manager), Some(window)) = (
-                    self.insets_manager.as_ref().filter(|manager| manager.version() >= 3),
+                    self.insets_manager
+                        .as_ref()
+                        .filter(|manager| manager.version() >= 3),
                     task.window.as_ref().filter(|_| !task.closing),
                 ) {
                     manager.set_hidden_bars(window.wl_surface(), hidden);
@@ -3479,6 +3528,8 @@ wayland_client::delegate_noop!(App: ignore WpViewport);
 wayland_client::delegate_noop!(App: ignore ZwlrOutputPowerManagerV1);
 wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitManagerV1);
 wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitorV1);
+wayland_client::delegate_noop!(App: ignore ZxdgDecorationManagerV1);
+wayland_client::delegate_noop!(App: ignore ZxdgToplevelDecorationV1);
 
 fn main() {
     eprintln!("LARKSDROID_DIRECT_INPUT_ABI=1;");
@@ -3595,6 +3646,7 @@ fn run() -> Result<(), PresenterError> {
         output_power_manager,
         output_power: Vec::new(),
         idle_inhibit_manager: globals.bind(&qh, 1..=1, ()).ok(),
+        decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
         host_display_powered: None,
         published_display_power: None,
         presentation_time,
